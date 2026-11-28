@@ -200,6 +200,9 @@ def _customizer_range(name: str, value: float, by_name: dict[str, float]) -> str
     boss = _indexed(name, "boss_", "_d")
     if boss:
         return _slider(0.2, _face_limit(by_name, _feature_axis(by_name, "boss", boss)), 0.1, value)
+    top_d = _indexed(name, "boss_", "_top_d")
+    if top_d:
+        return _slider(0.2, _face_limit(by_name, _feature_axis(by_name, "boss", top_d)), 0.1, value)
     draft = _indexed(name, "boss_", "_draft_deg")
     if draft:
         radius = by_name[f"boss_{draft}_d"] / 2.0
@@ -349,7 +352,12 @@ def _solids(feats: dict, tol: float) -> list[str]:
             start, length = boss_span(n, d)
             solids.append(_side_cylinder(n, d, f"{n}_d", start, length))
             continue
-        if "draft_deg" in d:
+        if "top_d" in d:
+            solids.append(
+                f"translate([{n}_x, {n}_y, top])\n"
+                f"  cylinder(h={n}_h, d1={n}_d, d2={n}_top_d);"
+            )
+        elif "draft_deg" in d:
             solids.append(
                 f"translate([{n}_x, {n}_y, top])\n"
                 f"  cylinder(h={n}_h, r1={n}_d / 2, r2={n}_d / 2 - {n}_h * tan({n}_draft_deg));"
@@ -404,9 +412,12 @@ def _cuts(feats: dict) -> list[str]:
                 f"  cylinder(h={n}_depth + 1, d={n}_d);"
             )
         else:
+            span = "base_t + 2"
+            if d.get("through_boss"):
+                span = f"base_t + boss_{d['through_boss']}_h + 2"
             cuts.append(
                 f"translate([{n}_x, {n}_y, base_z0 - 1])\n"
-                f"  cylinder(h=base_t + 2, d={n}_d);"
+                f"  cylinder(h={span}, d={n}_d);"
             )
         if "cbore_d" in d:
             if d.get("from", 1) > 0:
@@ -657,12 +668,18 @@ def _profile_model(feats: dict) -> list[str]:
                 f"    cylinder(h={clen}, r1={r1}, r2={r2});"
             )
     bosses = []
-    for i, _boss in enumerate(feats.get("bosses") or [], 1):
+    for i, boss in enumerate(feats.get("bosses") or [], 1):
         n = f"boss_{i}"
-        bosses.append(
-            f"translate([{n}_x, {n}_y, extrude_0 + extrude_len])\n"
-            f"  cylinder(h={n}_h, d={n}_d);"
-        )
+        if "top_d" in boss:
+            bosses.append(
+                f"translate([{n}_x, {n}_y, extrude_0 + extrude_len])\n"
+                f"  cylinder(h={n}_h, d1={n}_d, d2={n}_top_d);"
+            )
+        else:
+            bosses.append(
+                f"translate([{n}_x, {n}_y, extrude_0 + extrude_len])\n"
+                f"  cylinder(h={n}_h, d={n}_d);"
+            )
     solids = [placed, *bosses]
     lines = ["// --- model ---", "module mesh2cad_part() {"]
     for height in heights:

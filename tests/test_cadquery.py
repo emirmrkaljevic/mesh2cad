@@ -24,7 +24,7 @@ EXPECT = {"plate_with_hole": {"hole_1_d": 10.0, "base_t": 6.0},
           "countersunk_plate": {"hole_1_d": 6.0, "hole_1_csk_d": 12.0, "hole_1_csk_angle": 90.0},
           "boss": {"boss_1_d": 16.0, "boss_1_h": 15.0},
           "chamfered_boss": {"boss_1_d": 16.0, "boss_1_chamfer": 2.0},
-          "tapered_boss": {"boss_1_d": 16.0, "boss_1_draft_deg": 10.0},
+          "tapered_boss": {"boss_1_d": 16.0, "boss_1_top_d": 12.47},
           "ribbed_plate": {"pad_1_w": 14.0, "hole_2_d": 8.0}}
 
 

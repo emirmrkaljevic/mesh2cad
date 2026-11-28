@@ -6,8 +6,10 @@ outline, and optional round through-holes. A through-hole along the
 extrusion may be counterbored. On a Z extrusion a vertical through-hole may
 also be countersunk, opening on the top or the bottom face (``hole_N_csk_d``,
 ``hole_N_csk_angle``), including a 45 degree mouth, which is a 90 degree
-countersink. A Z extrusion may also carry straight round bosses on its top
-face (``boss_N_d``, ``boss_N_h``, ``boss_N_x``, ``boss_N_y``). When every
+countersink. A Z extrusion may also carry round bosses on its top face
+(``boss_N_d``, ``boss_N_h``, ``boss_N_x``, ``boss_N_y``). A cone frustum
+whose axis is Z, standing on that face and ending on a plane perpendicular
+to Z, adds ``boss_N_top_d``. A straight boss does not. When every
 vertical corner of a Z extrusion, convex and concave, shares one radius, that
 radius is ``outline_fillet_r`` and ``outline`` stays the sharp polygon the
 walls meet at. The outline vertices and the extrusion length become named
@@ -23,7 +25,8 @@ import numpy as np
 import trimesh
 
 from .fit import Cone, Cylinder, Plane, Sphere, fit_principal_cylinder
-from .parametric import Segment, Unsupported, _nice, _plain_or_counterbore, _principal_axis, _snap
+from .parametric import (Segment, Unsupported, _boss_wall_radius, _nice,
+                         _plain_or_counterbore, _principal_axis, _snap, real_taper)
 from .segment import _partial_span
 
 # Right-handed profile coordinates, in the order stored in ``outline``.
@@ -843,6 +846,189 @@ def _z_boss_plan(mesh, caps, cylinders, tol):
     return previews, drop
 
 
+def _cone_point_at(cone, z: float, axis: int = 2):
+    """Point on the cone axis at world coordinate ``z``."""
+    apex = np.asarray(cone.apex, float)
+    direction = _unit(cone.axis)
+    comp = float(direction[axis])
+    if abs(comp) < 1e-9:
+        return None
+    return apex + direction * ((float(z) - float(apex[axis])) / comp)
+
+
+def _cone_full_turn(mesh, cone, faces) -> bool:
+    """True when the cone patch closes around its axis, the way a boss wall does."""
+    adapter = type("_Axis", (), {})()
+    adapter.axis = cone.axis
+    adapter.point = np.asarray(cone.apex, float)
+    span = _partial_span(mesh, adapter, faces)
+    return span is None or span >= np.radians(250.0)
+
+
+def _outward_cone_groups(mesh, regions, tol):
+    """Coaxial outward cones along Z, one group per boss wall."""
+    groups = []
+    gtol = _eps(tol, 0.35)
+    angle_tol = math.radians(2.0)
+    for region in regions:
+        cone = region.surface
+        if not isinstance(cone, Cone) or region.area < _min_area(mesh):
+            continue
+        if _principal_axis(cone.axis) != 2 or not _cone_outward(mesh, region, cone):
+            continue
+        apex = np.asarray(cone.apex, float)
+        half = float(cone.half_angle)
+        for group in groups:
+            if (abs(group["half"] - half) <= angle_tol
+                    and _perp_dist(2, group["apex"], apex) <= gtol):
+                group["regs"].append(region)
+                if region.area > group["area"]:
+                    group["cone"] = cone
+                    group["area"] = region.area
+                    group["apex"] = apex
+                    group["half"] = half
+                break
+        else:
+            groups.append({
+                "cone": cone, "apex": apex, "half": half,
+                "regs": [region], "area": region.area,
+            })
+    return groups
+
+
+def _z_cone_boss_plan(mesh, caps, regions, tol):
+    """Tapered top bosses on a Z extrusion, and the end caps that belong to them.
+
+    Returns ``(previews, drop_caps, used_region_ids)``. An outward Z cone that
+    is not a frustum standing on one top face raises :class:`_Reject`, except
+    a 45 degree cone, which is left for the chamfer path. No outward cone
+    returns empty lists.
+    """
+    groups = _outward_cone_groups(mesh, regions, tol)
+    if not groups:
+        return [], [], set()
+    gap = _eps(tol, 0.35)
+    previews = []
+    drop = []
+    used = set()
+    forty_five = math.radians(3.0)
+    for group in groups:
+        cone = group["cone"]
+        faces = np.concatenate([region.faces for region in group["regs"]])
+        near_45 = abs(float(cone.half_angle) - math.pi / 4.0) <= forty_five
+        if not _cone_full_turn(mesh, cone, faces):
+            if near_45:
+                continue
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        verts = np.vstack([
+            mesh.vertices[np.unique(mesh.faces[region.faces])] for region in group["regs"]
+        ])
+        z0 = float(verts[:, 2].min())
+        z1 = float(verts[:, 2].max())
+        z_lo = _piled_end(verts, -1, tol)
+        z_hi = _piled_end(verts, 1, tol)
+        if z_hi - z_lo <= gap:
+            if near_45:
+                continue
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        r_lo = _cone_radius_at(cone, z_lo, 2)
+        r_hi = _cone_radius_at(cone, z_hi, 2)
+        if not (math.isfinite(r_lo) and math.isfinite(r_hi) and r_lo > gap and r_hi > gap):
+            if near_45:
+                continue
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        center_lo = _cone_point_at(cone, z_lo, 2)
+        center_hi = _cone_point_at(cone, z_hi, 2)
+        if center_lo is None or center_hi is None:
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        if math.hypot(center_lo[0] - center_hi[0], center_lo[1] - center_hi[1]) > gap:
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        point = np.asarray(center_lo, float)
+        near_lo, near_hi = [], []
+        for cap in caps:
+            coord = _plane_coord(cap.surface, 2)
+            if abs(coord - z_lo) <= gap or abs(coord - z0) <= gap:
+                near_lo.append(cap)
+            if abs(coord - z_hi) <= gap or abs(coord - z1) <= gap:
+                near_hi.append(cap)
+        hi_disk = [cap for cap in near_hi if _disk_cap(mesh, cap, point, r_hi, tol)]
+        lo_disk = [cap for cap in near_lo if _disk_cap(mesh, cap, point, r_lo, tol)]
+        lo_ids = {id(cap) for cap in lo_disk}
+        hi_ids = {id(cap) for cap in hi_disk}
+        lo_broad = [cap for cap in near_lo if id(cap) not in lo_ids]
+        hi_broad = [cap for cap in near_hi if id(cap) not in hi_ids]
+        flat_top = bool(hi_disk) or _absorbed_cap(verts, z_hi, point, r_hi, tol)
+        if lo_broad and flat_top:
+            previews.append({
+                "point": point,
+                "radius": max(float(r_lo), float(r_hi)),
+                "z0": z_lo,
+                "z1": z1,
+                "z_hi": z_hi,
+                "cone": cone,
+            })
+            drop.extend(hi_disk)
+            used.update(id(region) for region in group["regs"])
+            continue
+        if lo_disk and hi_broad and not hi_disk:
+            raise _Reject(
+                "a boss on the bottom face of an extruded outline is not supported yet", 6)
+        if near_45:
+            continue
+        raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+    if previews:
+        base = previews[0]["z0"]
+        if any(abs(item["z0"] - base) > gap for item in previews):
+            raise _Reject("a boss does not start on the top face of the extruded outline", 6)
+    return previews, drop, used
+
+
+def _cone_boss_features(previews, tol, origin, length, outline, cutouts, plane_coords):
+    """Boss dicts for the cone previews already accepted as top bosses."""
+    if not previews:
+        return []
+    gap = _eps(tol)
+    top = float(origin + length)
+    slack = max(4.0 * tol, 0.2)
+    snap = max(2.0 * tol, 0.08)
+    bosses = []
+    for preview in previews:
+        cone = preview["cone"]
+        z0 = _snap(float(preview["z0"]), plane_coords[2], snap)
+        z1 = _snap(float(preview["z_hi"]), plane_coords[2], snap)
+        if abs(z0 - top) > gap:
+            if z1 <= origin + gap and z0 < origin - gap:
+                raise Unsupported(
+                    "a boss on the bottom face of an extruded outline is not supported yet")
+            raise Unsupported("a boss does not start on the top face of the extruded outline")
+        height = z1 - top
+        if height <= gap:
+            raise Unsupported("a tapered boss on an extruded outline is not supported yet")
+        center_pt = _cone_point_at(cone, z0, 2)
+        if center_pt is None:
+            raise Unsupported("a tapered boss on an extruded outline is not supported yet")
+        r0 = _cone_radius_at(cone, z0, 2)
+        r1 = _cone_radius_at(cone, z1, 2)
+        if not (math.isfinite(r0) and math.isfinite(r1) and r0 > gap and r1 > gap):
+            raise Unsupported("a tapered boss on an extruded outline is not supported yet")
+        center = (float(center_pt[0]), float(center_pt[1]))
+        for radius in (r0, r1):
+            if not _circle_inside(center, radius, outline, cutouts, slack):
+                raise Unsupported("a boss is partly outside the extruded outline")
+        boss = {
+            "d": 2.0 * float(r0),
+            "h": float(height),
+            "axis": "Z",
+            "from": 1,
+            "x": center[0],
+            "y": center[1],
+        }
+        if real_taper(boss["d"], 2.0 * float(r1), tol):
+            boss["top_d"] = 2.0 * float(r1)
+        bosses.append(boss)
+    return bosses
+
+
 def _within_bosses(points, previews, gap) -> bool:
     """True when every point sits inside some preview boss."""
     if len(points) == 0:
@@ -896,14 +1082,16 @@ def _boss_host(xy, radius, bosses, gap):
     """``(index, kind)`` for a hole circle against the boss disks.
 
     ``kind`` is ``inside`` (fully in exactly one boss), ``overlap`` (meets a
-    boss but is not inside it), ``many``, or ``clear``.
+    boss but is not inside it), ``many``, or ``clear``. The limit is the
+    smaller end, so a hole that fits the base and breaks the tapered top is
+    not treated as inside.
     """
     x, y = float(xy[0]), float(xy[1])
     inside = []
     overlap = False
     for index, boss in enumerate(bosses):
         dist = math.hypot(x - boss["x"], y - boss["y"])
-        limit = float(boss["d"]) / 2.0
+        limit = _boss_wall_radius(boss)
         if dist + float(radius) <= limit + gap:
             inside.append(index)
         elif dist < limit + float(radius) - gap:
@@ -1103,7 +1291,7 @@ def _refresh_cone_radii(segs, ax: int) -> None:
 
 
 def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, cones=(),
-                       skip=()):
+                       skip=(), cone_bosses=()):
     """Through-holes, counterbored through-holes, and straight top bosses on Z.
 
     A Z extrusion may also carry a countersunk through-hole along Z. A hole
@@ -1143,6 +1331,10 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
                 if _attitude(s.normal, ax, 4.0) == "cap":
                     plane_coords[ax].append(_plane_coord(s, ax))
     bosses = _top_bosses(m, outward_regs, tol, axis, origin, length, outline, cutouts, plane_coords)
+    if cone_bosses and axis == 2:
+        bosses.extend(_cone_boss_features(
+            cone_bosses, tol, origin, length, outline, cutouts, plane_coords))
+        bosses.sort(key=lambda boss: (boss["x"], boss["y"], boss["d"]))
     groups = []
     gtol = _eps(tol, 0.35)
     for r in cyl_regs:
@@ -1344,6 +1536,8 @@ def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
         P.append((f"{n}_h", _nice(d["h"], tol), "height"))
         P.append((f"{n}_x", _nice(d["x"], tol), ""))
         P.append((f"{n}_y", _nice(d["y"], tol), ""))
+        if "top_d" in d:
+            P.append((f"{n}_top_d", _nice(d["top_d"], tol), "top diameter"))
     for i, d in enumerate(feats.get("holes") or [], 1):
         n = f"hole_{i}"
         P.append((f"{n}_d", _nice(d["d"], tol), f"diameter (axis {d['axis']})"))
@@ -1699,21 +1893,16 @@ def _along(m, regions, tol, axis: int) -> dict:
             1,
         )
     boss_preview = []
+    cone_preview = []
+    used_cones: set = set()
     if axis == 2:
-        # A drafted boss is an outward cone that is not the 45 degree chamfer
-        # a combined extrusion already writes. Name it before the extra end
-        # cap is read as a second extrusion. A 45 degree cone stays on the
-        # path that already handles hole chamfers.
-        for region in regions:
-            cone = region.surface
-            if not isinstance(cone, Cone) or region.area < _min_area(m):
-                continue
-            if _principal_axis(cone.axis) != 2 or not _cone_outward(m, region, cone):
-                continue
-            if abs(float(cone.half_angle) - math.pi / 4.0) <= math.radians(3.0):
-                continue
-            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        # A frustum on the top face is a boss (boss_N_top_d). Name it before
+        # its top disk is read as another end. A 45 degree cone that is not
+        # that boss stays on the chamfer path.
+        cone_preview, cone_drop, used_cones = _z_cone_boss_plan(m, caps, regions, tol)
         boss_preview, drop_caps = _z_boss_plan(m, caps, cylinders, tol)
+        drop_caps = list(drop_caps) + list(cone_drop)
+        boss_preview = list(boss_preview) + list(cone_preview)
         if drop_caps:
             drop_ids = {id(cap) for cap in drop_caps}
             caps = [cap for cap in caps if id(cap) not in drop_ids]
@@ -1909,6 +2098,8 @@ def _along(m, regions, tol, axis: int) -> dict:
                 6,
             )
         for region in cone_regions:
+            if id(region) in used_cones:
+                continue
             cone = region.surface
             if (region.area < _min_area(m) or _principal_axis(cone.axis) != 2
                     or _cone_outward(m, region, cone)):
@@ -1919,7 +2110,8 @@ def _along(m, regions, tol, axis: int) -> dict:
             hole_cones.append(region)
     try:
         holes, bosses = _cylinder_features(
-            m, regions, tol, axis, origin, length, outline, cutouts, hole_cones, fillet_ids)
+            m, regions, tol, axis, origin, length, outline, cutouts, hole_cones, fillet_ids,
+            cone_preview)
     except Unsupported as e:
         raise _Reject(str(e), 6) from e
     profile = {

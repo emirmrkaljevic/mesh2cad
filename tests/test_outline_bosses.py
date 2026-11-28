@@ -190,10 +190,11 @@ def test_boss_on_a_side_face_is_refused():
     assert "a boss on a side face of an extruded outline is not supported yet" in _refuse(solid)
 
 
-def test_tapered_boss_on_an_outline_is_refused():
-    solid = _l().faces(">Z").workplane().center(10, 9).circle(6).extrude(8, taper=8)
-    message = _refuse(solid)
-    assert "a tapered boss on an extruded outline is not supported yet" in message
+def test_tapered_boss_on_the_bottom_is_refused():
+    """A frustum under the plate is not the top-face boss."""
+    cone = cq.Solid.makeCone(4.0, 6.0, 8.0, cq.Vector(10.0, 9.0, -8.0), cq.Vector(0, 0, 1))
+    solid = _l().union(cq.Workplane().add(cone))
+    assert "a boss on the bottom face of an extruded outline is not supported yet" in _refuse(solid)
 
 
 def test_hole_that_meets_a_boss_and_stops_is_refused():

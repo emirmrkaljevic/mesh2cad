@@ -747,6 +747,11 @@ def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
             continue
         rad = float(value) / 2.0
         owner = name
+        if kind == "boss":
+            top = scalars.get(f"boss_{idx}_top_d")
+            if top is not None and float(top) / 2.0 > rad:
+                rad = float(top) / 2.0
+                owner = f"boss_{idx}_top_d"
         if kind == "hole":
             for wider in (f"hole_{idx}_cbore_d", f"hole_{idx}_csk_d"):
                 if wider in scalars and float(scalars[wider]) / 2.0 > rad:
@@ -769,7 +774,7 @@ def _check_outline_bosses(scalars, solids, mode: str) -> None:
     if mode != "single" or len(solids) != 1 or solids[0].axis != "Z":
         return
     for name, value in scalars.items():
-        matched = re.fullmatch(r"boss_(\d+)_d", name)
+        matched = re.fullmatch(r"boss_(\d+)_(?:top_d|d)", name)
         if not matched:
             continue
         idx = matched.group(1)

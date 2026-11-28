@@ -49,7 +49,7 @@ EXPECT = {
     "countersunk_plate": {"hole_1_d": 6.0, "hole_1_csk_d": 12.0, "hole_1_csk_angle": 90.0},
     "boss": {"boss_1_d": 16.0, "boss_1_h": 15.0},
     "chamfered_boss": {"boss_1_d": 16.0, "boss_1_chamfer": 2.0},
-    "tapered_boss": {"boss_1_d": 16.0, "boss_1_draft_deg": 10.0},
+    "tapered_boss": {"boss_1_d": 16.0, "boss_1_top_d": 12.47},
     "ribbed_plate": {"pad_1_w": 14.0, "hole_2_d": 8.0},
     "stepped_block": {"pad_1_w": 20.0, "pad_1_h": 8.0},
 }
@@ -61,7 +61,7 @@ SHAPE = {
     "boss": ("Part.makeCylinder(boss_1_d / 2, boss_1_h,", ".fuse("),
     "ribbed_plate": (".cut(", ".fuse(", "Part.makeCylinder(hole_1_d / 2, base_t + 2,"),
     "countersunk_plate": (".cut(", "Part.makeCone(hole_1_d / 2,", "hole_1_csk_angle"),
-    "tapered_boss": ("Part.makeCone(boss_1_d / 2,", "boss_1_draft_deg"),
+    "tapered_boss": ("Part.makeCone(boss_1_d / 2, boss_1_top_d / 2,",),
     "chamfered_boss": ("Part.makeCone(boss_1_d / 2, boss_1_d / 2 - boss_1_chamfer,",),
 }
 

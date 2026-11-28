@@ -105,6 +105,16 @@ def _nice(v: float, tol: float) -> float:
     return round(float(v), 3) + 0.0
 
 
+def real_taper(base_d: float, top_d: float, tol: float) -> bool:
+    """True when two diameters differ by more than the coaxial radius gap.
+
+    ``_stacks`` treats two radii within ``max(4*tol, 0.05)`` as one piece.
+    A diameter is twice a radius, so the same gap on a diameter is twice that.
+    A smaller difference is fit noise, and the boss stays a straight cylinder.
+    """
+    return abs(float(base_d) - float(top_d)) > max(8.0 * float(tol), 0.1)
+
+
 def _verts(m, r):
     return m.vertices[np.unique(m.faces[r.faces])]
 
@@ -1019,6 +1029,49 @@ def openscad_axis_rotate(axis: str) -> str:
     return {"X": "[0, 90, 0]", "Y": "[-90, 0, 0]", "Z": "[0, 0, 0]"}[axis]
 
 
+def _boss_wall_radius(boss: dict) -> float:
+    """Smaller end of a boss. A cylindrical hole has to fit this radius."""
+    radius = float(boss["d"]) / 2.0
+    if "top_d" in boss:
+        radius = min(radius, float(boss["top_d"]) / 2.0)
+    return radius
+
+
+def _assign_boss_holes(feats: dict, zmin: float, ztop: float, eps: float) -> None:
+    """Mark a Z through-hole that leaves through the top of one boss.
+
+    The cutter is only as tall as the plate unless this is set. A hole that
+    meets a boss and does not come out the top is refused. A hole that does
+    not meet a boss keeps the old "does not start at the top face" refusal.
+    """
+    for hole in feats["holes"]:
+        if "_exit_z" not in hole:
+            continue
+        zb = float(hole.pop("_exit_z"))
+        ra = float(hole.pop("_exit_r"))
+        inside = []
+        overlap = False
+        for index, boss in enumerate(feats["bosses"], 1):
+            if boss.get("axis", "Z") != "Z" or boss.get("from", 1) < 0:
+                continue
+            limit = _boss_wall_radius(boss)
+            dist = math.hypot(float(hole["x"]) - float(boss["x"]), float(hole["y"]) - float(boss["y"]))
+            if dist + ra <= limit + eps:
+                inside.append(index)
+            elif dist < limit + ra - eps:
+                overlap = True
+        exiting = [
+            index for index in inside
+            if abs(zb - (ztop + float(feats["bosses"][index - 1]["h"]))) <= eps
+        ]
+        if len(exiting) == 1 and not overlap:
+            hole["through_boss"] = exiting[0]
+            continue
+        if inside or overlap:
+            raise Unsupported("a hole meets a boss but does not pass through it")
+        raise Unsupported("hole does not start at the top face")
+
+
 def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
     """Recognise base, pads, holes and bosses. Returns a feature dict."""
     if any(r.surface is None for r in regions):
@@ -1197,8 +1250,14 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
             elif len(g) != 1:
                 raise Unsupported("hole profile is not a plain or countersunk hole")
             if abs(top_of_hole - ztop) > eps:
-                raise Unsupported("hole does not start at the top face")
-            if c.za > zmin + eps:
+                # A plain cylinder from the bottom face up to a boss top is a
+                # through-hole. Resolved once every boss is known.
+                if len(g) == 1 and abs(c.za - zmin) <= eps:
+                    h["_exit_z"] = float(c.zb)
+                    h["_exit_r"] = float(c.ra)
+                else:
+                    raise Unsupported("hole does not start at the top face")
+            elif c.za > zmin + eps:
                 h["depth"] = ztop - c.za
                 h["from"] = 1
             _hole_fillets(c, h)
@@ -1214,7 +1273,9 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
             if kinds == ["cylinder"]:
                 pass
             elif kinds == ["cone"]:
-                b["draft_deg"] = math.degrees(math.atan2(g[0].ra - g[0].rb, g[0].zb - g[0].za))
+                top_d = 2.0 * g[0].rb
+                if real_taper(b["d"], top_d, tol):
+                    b["top_d"] = top_d
             elif kinds == ["cylinder", "cone"] and g[1].rb < g[1].ra:
                 b["chamfer"] = g[1].zb - g[1].za
                 b["chamfer_w"] = g[1].ra - g[1].rb
@@ -1222,6 +1283,7 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
                 raise Unsupported("boss profile is not straight, drafted or chamfered")
             _boss_fillet(g[0], b["from"], b)
             feats["bosses"].append(b)
+    _assign_boss_holes(feats, zmin, ztop, eps)
     if fillet_regs:
         feats["fillet_r"] = _base_fillet_radius(m, fillet_regs, lo, hi, zmin, ztop, tol)
     if slots:
@@ -1249,7 +1311,9 @@ def _feature_volume(feats: dict) -> float:
         v += float(pad["w"]) * float(pad["l"]) * float(pad["h"])
     for boss in feats["bosses"]:
         radius, height = float(boss["d"]) / 2.0, float(boss["h"])
-        if "draft_deg" in boss:
+        if "top_d" in boss:
+            v += frust(radius, float(boss["top_d"]) / 2.0, height)
+        elif "draft_deg" in boss:
             r2 = radius - height * math.tan(math.radians(float(boss["draft_deg"])))
             v += frust(radius, r2, height)
         elif "chamfer" in boss:
@@ -1264,6 +1328,8 @@ def _feature_volume(feats: dict) -> float:
         radius = float(hole["d"]) / 2.0
         ax = hole.get("axis", "Z")
         depth = float(hole.get("depth", {"X": b["x"], "Y": b["y"], "Z": b["t"]}[ax]))
+        if hole.get("through_boss"):
+            depth += float(feats["bosses"][int(hole["through_boss"]) - 1]["h"])
         v -= cyl(radius, depth)
         if "csk_d" in hole:
             big = float(hole["csk_d"]) / 2.0
@@ -1929,7 +1995,9 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
                 p(f"{n}_fillet", d["fillet"], "fillet at the base")
             p(f"{n}_x", d["x"])
             p(f"{n}_y", d["y"])
-            if "draft_deg" in d:
+            if "top_d" in d:
+                p(f"{n}_top_d", d["top_d"], "top diameter")
+            elif "draft_deg" in d:
                 p(f"{n}_draft_deg", d["draft_deg"], "taper angle")
             elif "chamfer" in d:
                 if chamfer_is_square(d, tol):

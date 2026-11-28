@@ -365,7 +365,12 @@ def _render_box(feats: dict, tol: float, source: str | None) -> str:
             start, length = boss_span(n, d)
             body.append(f"result = result.fuse({_cylinder(n, d, f'{n}_d / 2', start, length)})")
             continue
-        if "draft_deg" in d:
+        if "top_d" in d:
+            body.append(
+                f"result = result.fuse(Part.makeCone({n}_d / 2, {n}_top_d / 2, "
+                f"{n}_h, App.Vector({n}_x, {n}_y, top), App.Vector(0, 0, 1)))"
+            )
+        elif "draft_deg" in d:
             body.append(
                 f"result = result.fuse(Part.makeCone({n}_d / 2, "
                 f"{n}_d / 2 - {n}_h * math.tan(math.radians({n}_draft_deg)), "
@@ -410,8 +415,11 @@ def _render_box(feats: dict, tol: float, source: str | None) -> str:
                 f"App.Vector({n}_x, {n}_y, top - {n}_depth), App.Vector(0, 0, 1)))"
             )
         else:
+            span = "base_t + 2"
+            if d.get("through_boss"):
+                span = f"base_t + boss_{d['through_boss']}_h + 2"
             body.append(
-                f"result = result.cut(Part.makeCylinder({n}_d / 2, base_t + 2, "
+                f"result = result.cut(Part.makeCylinder({n}_d / 2, {span}, "
                 f"App.Vector({n}_x, {n}_y, base_z0 - 1), App.Vector(0, 0, 1)))"
             )
         if "csk_d" in d:
@@ -513,12 +521,18 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
         body.append(
             f'result = result.cut(_extrude(cutout_{i}, "{pr["axis"]}", {origin}, {length}))'
         )
-    for i, _boss in enumerate(feats.get("bosses") or [], 1):
+    for i, boss in enumerate(feats.get("bosses") or [], 1):
         n = f"boss_{i}"
-        body.append(
-            f"result = result.fuse(Part.makeCylinder({n}_d / 2, {n}_h, "
-            f"App.Vector({n}_x, {n}_y, extrude_0 + extrude_len), App.Vector(0, 0, 1)))"
-        )
+        if "top_d" in boss:
+            body.append(
+                f"result = result.fuse(Part.makeCone({n}_d / 2, {n}_top_d / 2, {n}_h, "
+                f"App.Vector({n}_x, {n}_y, extrude_0 + extrude_len), App.Vector(0, 0, 1)))"
+            )
+        else:
+            body.append(
+                f"result = result.fuse(Part.makeCylinder({n}_d / 2, {n}_h, "
+                f"App.Vector({n}_x, {n}_y, extrude_0 + extrude_len), App.Vector(0, 0, 1)))"
+            )
     for i, hole in enumerate(feats["holes"], 1):
         n = f"hole_{i}"
         start, hlen = profile_cutter(hole, "cadquery")

@@ -116,12 +116,19 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
     for i, _loop in enumerate(pr["cutouts"], 1):
         body.append(f"result = result.cut({wp}")
         body.append(f"                     .polyline(cutout_{i}).close().extrude(extrude_len))")
-    for i, _boss in enumerate(feats.get("bosses") or [], 1):
+    for i, boss in enumerate(feats.get("bosses") or [], 1):
         n = f"boss_{i}"
-        body.append(
-            f"result = result.union(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, extrude_0 + extrude_len))"
-            f".circle({n}_d / 2).extrude({n}_h))"
-        )
+        if "top_d" in boss:
+            body.append(
+                f"result = result.union(cq.Workplane().add(cq.Solid.makeCone("
+                f"{n}_d / 2, {n}_top_d / 2, {n}_h, "
+                f"cq.Vector({n}_x, {n}_y, extrude_0 + extrude_len), cq.Vector(0, 0, 1))))"
+            )
+        else:
+            body.append(
+                f"result = result.union(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, extrude_0 + extrude_len))"
+                f".circle({n}_d / 2).extrude({n}_h))"
+            )
     for i, hole in enumerate(feats["holes"], 1):
         n = f"hole_{i}"
         start, length = profile_cutter(hole, "cadquery")
@@ -227,7 +234,11 @@ def render(feats: dict, tol: float = 0.01, source: str | None = None) -> str:
                         f"{n}_d / 2, {length}, cq.Vector({axis_point_expr(d['axis'], n, start)}), "
                         f"cq.Vector({cadquery_axis_dir(d['axis'])}))))")
             continue
-        if "draft_deg" in d:
+        if "top_d" in d:
+            body.append(f"result = result.union(cq.Workplane().add(cq.Solid.makeCone("
+                        f"{n}_d / 2, {n}_top_d / 2, {n}_h, "
+                        f"cq.Vector({n}_x, {n}_y, top), cq.Vector(0, 0, 1))))")
+        elif "draft_deg" in d:
             body.append(f"result = result.union(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, top))"
                         f".circle({n}_d / 2).extrude({n}_h, taper={n}_draft_deg))")
         elif "chamfer" in d:
@@ -263,8 +274,11 @@ def render(feats: dict, tol: float = 0.01, source: str | None = None) -> str:
             body.append(f"result = result.cut(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, top - {n}_depth))"
                         f".circle({n}_d / 2).extrude({n}_depth + 1))")
         else:
+            span = "base_t + 2"
+            if d.get("through_boss"):
+                span = f"base_t + boss_{d['through_boss']}_h + 2"
             body.append(f"result = result.cut(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, base_z0 - 1))"
-                        f".circle({n}_d / 2).extrude(base_t + 2))")
+                        f".circle({n}_d / 2).extrude({span}))")
         if "csk_d" in d:
             body += [f"_h = ({n}_csk_d - {n}_d) / 2 / math.tan(math.radians({n}_csk_angle / 2))",
                      f"result = result.cut(cq.Workplane().add(cq.Solid.makeCone({n}_d / 2, "

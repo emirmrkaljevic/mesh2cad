@@ -29,7 +29,7 @@ EXPECT = {"plate_with_hole": {"hole_1_d": 10.0, "base_t": 6.0},
           "countersunk_plate": {"hole_1_d": 6.0, "hole_1_csk_d": 12.0, "hole_1_csk_angle": 90.0},
           "boss": {"boss_1_d": 16.0, "boss_1_h": 15.0},
           "chamfered_boss": {"boss_1_d": 16.0, "boss_1_chamfer": 2.0},
-          "tapered_boss": {"boss_1_d": 16.0, "boss_1_draft_deg": 10.0},
+          "tapered_boss": {"boss_1_d": 16.0, "boss_1_top_d": 12.47},
           "ribbed_plate": {"pad_1_w": 14.0, "hole_2_d": 8.0},
           "stepped_block": {"pad_1_w": 20.0, "pad_1_h": 8.0}}
 
@@ -40,7 +40,7 @@ SHAPE = {
     "boss": ("cylinder(h=boss_1_h, d=boss_1_d);", "union()"),
     "ribbed_plate": ("difference()", "union()", "cylinder(h=base_t + 2, d=hole_1_d);"),
     "countersunk_plate": ("difference()", "r1=hole_1_d / 2", "tan(hole_1_csk_angle / 2)"),
-    "tapered_boss": ("r1=boss_1_d / 2", "r2=boss_1_d / 2 - boss_1_h * tan(boss_1_draft_deg)"),
+    "tapered_boss": ("cylinder(h=boss_1_h, d1=boss_1_d, d2=boss_1_top_d);",),
     "chamfered_boss": ("r1=boss_1_d / 2", "r2=boss_1_d / 2 - boss_1_chamfer"),
 }
 
@@ -166,11 +166,14 @@ def test_slider_only_where_a_bound_exists():
     ref = to_mesh(tapered_boss())
     res = convert_mesh(ref, tol=0.01, with_report=False)
     code, _ = to_openscad(res.mesh, res.regions, res.tol, verify=False)
-    import math
     params = _params(code)
-    hi = _slider_hi(code, "boss_1_draft_deg")
-    r2 = params["boss_1_d"] / 2 - params["boss_1_h"] * math.tan(math.radians(hi))
-    assert r2 >= -1e-6
+    assert "boss_1_top_d" in params
+    assert "boss_1_draft_deg" not in params
+    matched = re.search(r"^boss_1_top_d\s*=\s*[\d.]+;\s*//\s*\[([^\]]+)\]", code, re.M)
+    assert matched
+    lo = float(matched.group(1).split(":")[0])
+    assert lo > 0
+    assert params["boss_1_top_d"] > 0
 
 
 @needs_openscad
