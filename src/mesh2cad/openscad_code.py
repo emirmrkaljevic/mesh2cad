@@ -768,7 +768,7 @@ def render(feats: dict, tol: float = 0.01, source: str | None = None) -> str:
     return "\n".join(head + _param_lines(named_parameters(feats, tol)) + [""] + _model(feats, tol))
 
 
-def render_mesh(code: str, work: Path, timeout: float = 120.0) -> trimesh.Trimesh:
+def render_mesh(code: str, work: Path, timeout: float = 300.0) -> trimesh.Trimesh:
     """Render ``code`` with the OpenSCAD CLI and load the STL."""
     bin = openscad_bin()
     if not bin:
