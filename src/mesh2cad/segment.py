@@ -155,6 +155,12 @@ def segment(m: trimesh.Trimesh, tol: float, angle_deg: float = 20.0,
         out = _dissolve_small(m, nb, out, tol, match_normals=analytic)
         out = [r for r in out if len(r.faces)]
     out = _absorb(m, nb, out, tol, force_frac=0.005, match_normals=analytic)
+    # On a noisy mesh, neighbours take the rim of a mixed patch (a boss-top
+    # annulus grown with the cone) and leave the flat ring unfitted. Fit that
+    # ring on its own. A clean tessellation is left to the sharp-edge repair
+    # below; refitting it here glues faces the repair keeps apart.
+    if not analytic:
+        out = _refit_unfitted(m, sm, nb, out, tol, cylinders, spheres, cones, analytic)
     if cones:
         out = _reclaim_coaxial_cones(m, sm, nb, out, tol)
     if cylinders:
@@ -1747,6 +1753,58 @@ def _better_fit(new_err, old_err, tol, factor):
     """
     new_err, old_err = float(new_err), float(old_err)
     return new_err < factor * old_err and old_err - new_err > max(0.25 * tol, 1e-4)
+
+
+def _plane_if_flatter(m, region, tol):
+    """Use a plane when a flat cap was accepted as a very large cylinder.
+
+    The cylinder residual gate is ``max(4*tol, 0.02*radius)``. On a flat ring
+    that grows with the radius, so a shallow cylinder of tens of millimetres
+    passes and the cap is no longer a plane. A real hole is about as wide as
+    its own diameter, and it does not sit on a plane.
+    """
+    if not isinstance(region.surface, Cylinder) or not len(region.faces):
+        return region
+    pts = m.vertices[np.unique(m.faces[region.faces])]
+    if len(pts) < 3:
+        return region
+    extent = float(np.linalg.norm(pts.max(0) - pts.min(0)))
+    if region.surface.radius <= max(extent, 1.0):
+        return region
+    pl = fit_plane(m.triangles[region.faces].reshape(-1, 3))
+    if float(np.percentile(pl.distance(pts), 90)) >= 2.5 * tol:
+        return region
+    if pl.normal @ m.face_normals[region.faces].mean(0) < 0:
+        pl = Plane(-pl.normal, -pl.d)
+    return Region(region.faces, pl, region.area)
+
+
+def _refit_unfitted(m, sm, nb, regs, tol, cylinders, spheres, cones, analytic):
+    """Fit a patch that stayed faceted after its neighbours took their faces.
+
+    A narrow boss-top ring is region-grown with the cone (or cylinder) rim.
+    That mix fits neither primitive, so the whole component stays faceted.
+    Absorb then gives the rim back to the cone and leaves the flat ring with
+    no surface. Fitting the ring on its own recovers the plane. A patch that
+    still does not fit is returned unchanged, and a part that already had no
+    faceted region is not touched. The new surface is not merged into its
+    neighbours: that merge pulls apart faces a later repair keeps separate.
+    """
+    rest = [r for r in regs if r.surface is None and len(r.faces)]
+    if not rest:
+        return [r for r in regs if len(r.faces)]
+    faces = np.concatenate([r.faces for r in rest])
+    fitted = _cylinder_regions(m, sm, nb, faces, tol, cylinders, spheres, cones, analytic=analytic)
+    # A flat ring also lies on a very large cylinder: the residual gate grows
+    # with that radius, so the cylinder wins and the cap is no longer a plane.
+    # When the same faces sit on a plane, that is the surface.
+    fitted = [_plane_if_flatter(m, r, tol) for r in fitted]
+    gained = [r for r in fitted if r.surface is not None and len(r.faces)]
+    if not gained:
+        return [r for r in regs if len(r.faces)]
+    kept = [r for r in regs if r.surface is not None and len(r.faces)]
+    still = [r for r in fitted if r.surface is None and len(r.faces)]
+    return kept + gained + still
 
 
 def _cylinder_regions(m, sm, nb, faces, tol, cylinders, spheres=True, cones=True, crease=None,

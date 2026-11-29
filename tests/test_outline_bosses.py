@@ -171,6 +171,41 @@ def test_edit_lists_and_changes_an_outline_boss(tmp_path):
         edit_script(str(script), {"boss_2_x": 47}, output_path=str(tmp_path / "no.step"))
 
 
+def _one_boss_with_hole():
+    """The L plate with only the drilled boss: Ø12 by 8 mm, Ø4 hole through it."""
+    solid = (_l().faces(">Z").workplane().center(10, 9).circle(6).extrude(8))
+    cutter = cq.Solid.makeCylinder(2.0, 30.0, cq.Vector(10.0, 9.0, -2.0), cq.Vector(0, 0, 1))
+    return solid.cut(cq.Workplane().add(cutter))
+
+
+@pytest.mark.parametrize("seed", sweep([0, 1, 2]))
+def test_hole_through_one_straight_boss_at_005_mm(seed):
+    """One straight boss and the hole through it, at 0.05 mm, clears the gate."""
+    ref = to_mesh(_one_boss_with_hole())
+    mesh = add_noise(ref, 0.05, seed=seed)
+    res = convert_mesh(mesh, tol=0.05, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    scad, qs = to_openscad(res.mesh, res.regions, res.tol)
+    macro, qm = to_freecad(res.mesh, res.regions, res.tol)
+    limit = max(4 * res.tol, 0.1)
+    assert q["max_deviation"] <= limit and q["volume_error_pct"] <= 1.0
+    assert qs["max_deviation"] <= limit and qs["volume_error_pct"] <= 1.0
+    assert qm is None or (qm["max_deviation"] <= limit and qm["volume_error_pct"] <= 1.0)
+    for text in (code, scad, macro):
+        params = _params(text)
+        assert params["extrude_len"] == pytest.approx(6.0, abs=0.15)
+        assert params["boss_1_d"] == pytest.approx(12.0, abs=0.15)
+        assert params["boss_1_h"] == pytest.approx(8.0, abs=0.15)
+        assert params["boss_1_x"] == pytest.approx(10.0, abs=0.25)
+        assert params["boss_1_y"] == pytest.approx(9.0, abs=0.25)
+        assert params["hole_1_d"] == pytest.approx(4.0, abs=0.15)
+        assert "top_d" not in text
+        assert "extrude_len + boss_1_h" in text
+    against = cq_check(code, ref)
+    assert against["max_deviation"] < 0.25
+    assert against["volume_error_pct"] < 0.5
+
+
 def test_boss_partly_outside_the_outline_is_refused():
     # centered on the inner corner, so the circle leaves the L
     solid = _l().union(cq.Workplane().add(

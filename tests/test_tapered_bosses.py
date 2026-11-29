@@ -153,15 +153,35 @@ def test_through_hole_on_a_tapered_outline_boss(tmp_path):
     assert against["volume_error_pct"] < 0.5
 
 
-@pytest.mark.parametrize("seed", sweep([0, 1, 2]))
-def test_holed_taper_at_005_mm_is_not_rewritten(seed):
-    """Noise on the holed frustum does not get a looser script.
+def _noisy_hole(solid, seed, base, top, height, hole, where):
+    """Ø hole through a frustum, at 0.05 mm, still clears the usual gate."""
+    ref, res = _fit(solid, 0.05, seed)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    scad, qs = to_openscad(res.mesh, res.regions, res.tol)
+    macro, qm = to_freecad(res.mesh, res.regions, res.tol)
+    limit = max(4 * res.tol, 0.1)
+    assert q["max_deviation"] <= limit and q["volume_error_pct"] <= 1.0
+    assert qs["max_deviation"] <= limit and qs["volume_error_pct"] <= 1.0
+    assert qm is None or (qm["max_deviation"] <= limit and qm["volume_error_pct"] <= 1.0)
+    for text in (code, scad, macro):
+        params = _expect_frustum(text, base, top, height, 0.15)
+        assert params["hole_1_d"] == pytest.approx(hole, abs=0.15)
+        assert where in text
+    against = cq_check(code, ref)
+    assert against["max_deviation"] < 0.25
+    assert against["volume_error_pct"] < 0.5
 
-    The fitter returns unfitted regions. That refusal stays.
-    """
-    _ref, res = _fit(_l_taper(hole=True), 0.05, seed)
-    with pytest.raises(Unsupported, match="unfitted"):
-        to_cadquery(res.mesh, res.regions, res.tol)
+
+@pytest.mark.parametrize("seed", sweep([0, 1, 2]))
+def test_hole_through_a_tapered_outline_boss_at_005_mm(seed):
+    _noisy_hole(_l_taper(hole=True), seed, 12.0, 9.75, 8.0, 4.0,
+                "extrude_len + boss_1_h")
+
+
+@pytest.mark.parametrize("seed", sweep([0, 1, 2]))
+def test_hole_through_a_tapered_box_boss_at_005_mm(seed):
+    _noisy_hole(_box_hole(), seed, 16.0, 12.47, 10.0, 6.0,
+                "base_t + boss_1_h")
 
 
 def test_straight_bosses_do_not_grow_a_top_diameter():
