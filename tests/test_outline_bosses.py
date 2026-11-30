@@ -213,10 +213,20 @@ def test_boss_partly_outside_the_outline_is_refused():
     assert "a boss is partly outside the extruded outline" in _refuse(solid)
 
 
-def test_boss_on_the_bottom_face_is_refused():
+def test_straight_boss_on_the_bottom_face_is_a_parameter():
+    """A straight bottom boss is boss_N_side = -1. The tapered case stays refused."""
     solid = _l().union(cq.Workplane().add(
         cq.Solid.makeCylinder(5.0, 8.0, cq.Vector(10.0, 9.0, -8.0), cq.Vector(0, 0, 1))))
-    assert "a boss on the bottom face of an extruded outline is not supported yet" in _refuse(solid)
+    mesh = to_mesh(solid)
+    res = convert_mesh(mesh, tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= max(4 * res.tol, 0.1)
+    params = _params(code)
+    assert params["boss_1_side"] == -1.0
+    assert params["boss_1_d"] == pytest.approx(10.0, abs=0.05)
+    assert params["boss_1_h"] == pytest.approx(8.0, abs=0.05)
+    assert "extrude(-boss_1_h)" not in code
+    assert "boss_1_side" in code
 
 
 def test_boss_on_a_side_face_is_refused():

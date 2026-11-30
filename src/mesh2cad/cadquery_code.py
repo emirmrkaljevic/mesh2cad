@@ -28,7 +28,8 @@ straight extrusion of a 2D outline is a
 that share one radius are ``edges("|Z").fillet(outline_fillet_r)`` on that
 sharp outline. A straight round boss on the top
 face of a Z extrusion is fused after that (``boss_N_d``, ``boss_N_h``,
-``boss_N_x``, ``boss_N_y``). A part that is a few of those
+``boss_N_x``, ``boss_N_y``). The same boss on the bottom face points along
+-Z and adds ``boss_N_side`` (-1; 1 moves it to the top face). A part that is a few of those
 extrusions (their intersection, a union of partial-depth extrusions, or one
 minus cuts along the other axes, plus a counterbored hole or a planar clip)
 is a short boolean of the same pieces. Anything outside that vocabulary
@@ -40,7 +41,7 @@ from __future__ import annotations
 import numpy as np
 import trimesh
 
-from .extrude import (profile_cbore_cutter, profile_csk_exprs, profile_cutter,
+from .extrude import (boss_base_z, profile_cbore_cutter, profile_csk_exprs, profile_cutter,
                       profile_parameters, profile_point_lists)
 from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parameters,
                          bracket_profile_exprs, cadquery_axis_dir, cbore_cut_span,
@@ -118,6 +119,13 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
         body.append(f"                     .polyline(cutout_{i}).close().extrude(extrude_len))")
     for i, boss in enumerate(feats.get("bosses") or [], 1):
         n = f"boss_{i}"
+        if boss.get("from", 1) < 0:
+            z = boss_base_z(n, boss, "cadquery")
+            body.append(
+                f"result = result.union(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, {z}))"
+                f".circle({n}_d / 2).extrude({n}_h))"
+            )
+            continue
         if "top_d" in boss:
             body.append(
                 f"result = result.union(cq.Workplane().add(cq.Solid.makeCone("

@@ -1383,6 +1383,7 @@ _BOX_SUPERSEDED = (
 _OUTLINE_KEPT = (
     "a boss is partly outside the extruded outline",
     "a boss on the bottom face",
+    "a boss does not start on the bottom face",
     "a boss on a side face",
     "a boss does not start on the top face of the extruded outline",
     "a tapered boss on an extruded outline",

@@ -7,9 +7,11 @@ extrusion may be counterbored. On a Z extrusion a vertical through-hole may
 also be countersunk, opening on the top or the bottom face (``hole_N_csk_d``,
 ``hole_N_csk_angle``), including a 45 degree mouth, which is a 90 degree
 countersink. A Z extrusion may also carry round bosses on its top face
-(``boss_N_d``, ``boss_N_h``, ``boss_N_x``, ``boss_N_y``). A cone frustum
-whose axis is Z, standing on that face and ending on a plane perpendicular
-to Z, adds ``boss_N_top_d``. A straight boss does not. When every
+(``boss_N_d``, ``boss_N_h``, ``boss_N_x``, ``boss_N_y``) or, for a straight
+cylinder, on its bottom face. A bottom boss points along -Z.
+``boss_N_side`` is -1 for that boss and 1 moves it onto the top face. A cone
+frustum whose axis is Z, standing on the top face and ending on a plane
+perpendicular to Z, adds ``boss_N_top_d``. A straight boss does not. When every
 vertical corner of a Z extrusion, convex and concave, shares one radius, that
 radius is ``outline_fillet_r`` and ``outline`` stays the sharp polygon the
 walls meet at. The outline vertices and the extrusion length become named
@@ -774,10 +776,11 @@ def _outward_groups(mesh, cylinders, tol, axis):
 
 
 def _z_boss_plan(mesh, caps, cylinders, tol):
-    """Straight top bosses on a Z extrusion, and the end caps that belong to them.
+    """Straight bosses on a Z extrusion, and the end caps that belong to them.
 
-    Returns ``(previews, drop_caps)``. A side boss, a bottom boss, or an
-    outward cylinder that is not a straight boss on one top face raises
+    Returns ``(previews, drop_caps)``. A preview with ``side`` 1 stands on the
+    top face. ``side`` -1 hangs from the bottom face and points along -Z. A
+    side boss, or an outward cylinder that is neither of those, raises
     :class:`_Reject`. No outward cylinder returns empty lists. A partial
     cylinder is left for the rounded-edge check.
     """
@@ -833,16 +836,49 @@ def _z_boss_plan(mesh, caps, cylinders, tol):
                 "radius": float(radius),
                 "z0": z_lo,
                 "z1": z1,
+                "side": 1,
             })
             drop.extend(hi_disk)
             continue
-        if lo_disk and hi_broad and not hi_disk:
-            raise _Reject(
-                "a boss on the bottom face of an extruded outline is not supported yet", 6)
+        # A broad face above the cylinder is the plate bottom. The free end is
+        # the disk below it, or the vertices piled there when that disk was
+        # merged into the cylinder. The boss points along -Z.
+        flat_bottom = bool(lo_disk) or _absorbed_cap(verts, z_lo, point, radius, tol)
+        # A disk at the high end is the part of the boss top that the plate does
+        # not cover: the boss circle leaves the outline, or it closes a hole.
+        # The free end is still the low disk. An interior floor of a hole that
+        # stops in the boss is also a disk, and it is not an extrusion end.
+        if hi_broad and not lo_broad and flat_bottom:
+            previews.append({
+                "point": np.asarray(point, float),
+                "radius": float(radius),
+                "z0": z0,
+                "z1": z_hi,
+                "side": -1,
+            })
+            drop.extend(lo_disk)
+            # Region equality compares face arrays, so identity is the test.
+            skip = {id(cap) for cap in (*lo_disk, *hi_disk, *hi_broad)}
+            for cap in caps:
+                if id(cap) in skip:
+                    continue
+                coord = _plane_coord(cap.surface, 2)
+                if (z_lo + gap < coord < z_hi - gap
+                        and _disk_cap(mesh, cap, point, radius, tol)):
+                    drop.append(cap)
+            continue
         raise _Reject("a boss on an extruded outline is not supported yet", 6)
-    base = previews[0]["z0"]
-    if any(abs(item["z0"] - base) > gap for item in previews):
-        raise _Reject("a boss does not start on the top face of the extruded outline", 6)
+    tops = [item for item in previews if item["side"] > 0]
+    bottoms = [item for item in previews if item["side"] < 0]
+    if tops:
+        base = tops[0]["z0"]
+        if any(abs(item["z0"] - base) > gap for item in tops):
+            raise _Reject("a boss does not start on the top face of the extruded outline", 6)
+    if bottoms:
+        base = bottoms[0]["z1"]
+        if any(abs(item["z1"] - base) > gap for item in bottoms):
+            raise _Reject(
+                "a boss does not start on the bottom face of the extruded outline", 6)
     return previews, drop
 
 
@@ -966,6 +1002,7 @@ def _z_cone_boss_plan(mesh, caps, regions, tol):
                 "z1": z1,
                 "z_hi": z_hi,
                 "cone": cone,
+                "side": 1,
             })
             drop.extend(hi_disk)
             used.update(id(region) for region in group["regs"])
@@ -1130,9 +1167,10 @@ def _hole_segments(m, regs, ax, tol):
 
 
 def _top_bosses(mesh, outward_regs, tol, axis, origin, length, outline, cutouts, plane_coords):
-    """Straight cylindrical bosses on the top face of a Z extrusion.
+    """Straight cylindrical bosses on the top or bottom face of a Z extrusion.
 
-    Other outward cylinders are refused here, with a message that says which.
+    ``from`` is 1 on the top face and -1 on the bottom face (along -Z). Other
+    outward cylinders are refused here, with a message that says which.
     """
     if not outward_regs:
         return []
@@ -1159,12 +1197,17 @@ def _top_bosses(mesh, outward_regs, tol, axis, origin, length, outline, cutouts,
         snap = max(2.0 * tol, 0.08)
         z0 = _snap(_piled_end(verts, -1, tol), plane_coords[2], snap)
         z1 = _snap(_piled_end(verts, 1, tol), plane_coords[2], snap)
-        if abs(z0 - top) > gap:
-            if z1 <= origin + gap and z0 < origin - gap:
-                raise Unsupported(
-                    "a boss on the bottom face of an extruded outline is not supported yet")
+        if abs(z0 - top) <= gap:
+            height = z1 - top
+            side = 1
+        elif z0 < origin - gap and abs(z1 - origin) <= gap:
+            height = origin - z0
+            side = -1
+        elif z0 < origin - gap and z1 <= origin + gap:
+            raise Unsupported(
+                "a boss does not start on the bottom face of the extruded outline")
+        else:
             raise Unsupported("a boss does not start on the top face of the extruded outline")
-        height = z1 - top
         if height <= gap:
             raise Unsupported("a boss on an extruded outline is not supported yet")
         center = (float(group["point"][0]), float(group["point"][1]))
@@ -1174,7 +1217,7 @@ def _top_bosses(mesh, outward_regs, tol, axis, origin, length, outline, cutouts,
             "d": 2.0 * float(group["radius"]),
             "h": float(height),
             "axis": "Z",
-            "from": 1,
+            "from": side,
             "x": center[0],
             "y": center[1],
         })
@@ -1183,25 +1226,48 @@ def _top_bosses(mesh, outward_regs, tol, axis, origin, length, outline, cutouts,
 
 
 def _hole_through_boss(segs, point, bosses, origin, length, gap):
-    """1-based boss index when ``segs`` is a hole that comes out that boss top.
+    """1-based boss index when ``segs`` is a hole that comes out that boss.
 
-    None when the hole does not run past the extrusion. A hole that meets a
-    boss and does not come out the top is refused.
+    A top boss is entered from the plate bottom and left at the free end. A
+    bottom boss is entered at the free end and left at the plate top. None
+    when the hole does not run past the extrusion. A hole that meets a boss
+    and does not come out the far end is refused.
     """
     if not bosses or len(segs) != 1 or getattr(segs[0], "kind", "cylinder") != "cylinder":
         return None
     seg = segs[0]
     top = float(origin + length)
-    if not (abs(float(seg.za) - float(origin)) <= gap and float(seg.zb) > top + gap):
-        return None
-    host, kind = _boss_host((float(point[0]), float(point[1])), float(seg.ra), bosses, gap)
+    za, zb = float(seg.za), float(seg.zb)
+    xy = (float(point[0]), float(point[1]))
+    # Top boss: the wall starts on the plate bottom and leaves through the free end.
+    if abs(za - float(origin)) <= gap and zb > top + gap:
+        host, kind = _boss_host(xy, float(seg.ra), bosses, gap)
+        if kind == "clear":
+            return None
+        if kind != "inside":
+            raise Unsupported("a hole meets a boss but does not pass through it")
+        if bosses[host].get("from", 1) < 0:
+            raise Unsupported("a hole meets a boss but does not pass through it")
+        if abs(zb - (top + float(bosses[host]["h"]))) <= gap:
+            return host + 1
+        raise Unsupported("a hole that stops inside a boss is not supported yet")
+    # Bottom boss: the wall starts on the free end and leaves through the plate top.
+    host, kind = _boss_host(xy, float(seg.ra), bosses, gap)
     if kind == "clear":
         return None
     if kind != "inside":
-        raise Unsupported("a hole meets a boss but does not pass through it")
-    if abs(float(seg.zb) - (top + float(bosses[host]["h"]))) <= gap:
+        if za < float(origin) - gap or zb > top + gap:
+            raise Unsupported("a hole meets a boss but does not pass through it")
+        return None
+    boss = bosses[host]
+    if boss.get("from", 1) >= 0:
+        return None
+    free = float(origin) - float(boss["h"])
+    if abs(za - free) <= gap and abs(zb - top) <= gap:
         return host + 1
-    raise Unsupported("a hole that stops inside a boss is not supported yet")
+    if za < float(origin) - gap or zb > top + gap:
+        raise Unsupported("a hole that stops inside a boss is not supported yet")
+    return None
 
 
 def _apply_cbore(feat, stepped):
@@ -1292,13 +1358,14 @@ def _refresh_cone_radii(segs, ax: int) -> None:
 
 def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, cones=(),
                        skip=(), cone_bosses=()):
-    """Through-holes, counterbored through-holes, and straight top bosses on Z.
+    """Through-holes, counterbored through-holes, and straight bosses on Z.
 
     A Z extrusion may also carry a countersunk through-hole along Z. A hole
-    that continues through one of the top bosses is the same through-hole,
-    with the cutter extended by that boss height. A hole that meets a boss and
-    stops short is refused. ``skip`` is the vertical corner rounds already
-    named as ``outline_fillet_r``. Any other partial cylinder stays refused.
+    that continues through one boss is the same through-hole. On a top boss
+    the cutter is longer by that height. On a bottom boss it also starts
+    lower by that height. A hole that meets a boss and stops short is refused.
+    ``skip`` is the vertical corner rounds already named as ``outline_fillet_r``.
+    Any other partial cylinder stays refused.
     """
     U, V = _PROFILE_AXES[axis]
     skip_ids = set(skip)
@@ -1424,6 +1491,7 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
                     feat[coord] = float(pt[i])
             if through is not None:
                 feat["through_boss"] = through
+                feat["through_boss_from"] = int(bosses[through - 1].get("from", 1))
             holes.append(_apply_step(feat, stepped))
             continue
         profile_axes = [i for i in range(3) if i != axis]
@@ -1463,6 +1531,12 @@ def profile_extent(hole: dict, lang: str) -> tuple[str, str]:
     if span == "extrude":
         hi = "(extrude_0 + extrude_len)"
         boss = hole.get("through_boss")
+        if boss and hole.get("through_boss_from", 1) < 0:
+            # side -1 starts below the plate. side 1 is that same boss on top.
+            name = f"boss_{boss}"
+            lo = f"(extrude_0 + min(0, {name}_side) * {name}_h)"
+            hi = f"(extrude_0 + extrude_len + max(0, {name}_side) * {name}_h)"
+            return lo, hi
         if boss:
             hi = f"(extrude_0 + extrude_len + boss_{boss}_h)"
         return "extrude_0", hi
@@ -1519,6 +1593,22 @@ def profile_csk_exprs(hole: dict, name: str, lang: str) -> tuple[str, str, str, 
     return height, start, length, r1, r2
 
 
+def boss_base_z(name: str, boss: dict, lang: str) -> str:
+    """Z of the lower end of a straight Z boss, as a script expression.
+
+    A top boss starts on the top face. A bottom boss (``boss_N_side`` -1)
+    starts ``boss_N_h`` below the bottom face and grows along +Z up to that
+    face. Setting the side to 1 moves that boss onto the top face. ``lang``
+    is ``openscad`` or anything else (CadQuery and FreeCAD share the Python
+    conditional).
+    """
+    if boss.get("from", 1) > 0:
+        return "extrude_0 + extrude_len"
+    if lang == "openscad":
+        return f"extrude_0 + ({name}_side < 0 ? {name}_side * {name}_h : extrude_len)"
+    return f"extrude_0 + ({name}_side * {name}_h if {name}_side < 0 else extrude_len)"
+
+
 def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
     """Float parameters of an extruded profile, in emitter order."""
     pr = feats["profile"]
@@ -1532,10 +1622,17 @@ def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
                   "radius of every vertical corner"))
     for i, d in enumerate(feats.get("bosses") or [], 1):
         n = f"boss_{i}"
-        P.append((f"{n}_d", _nice(d["d"], tol), "diameter at the top face"))
-        P.append((f"{n}_h", _nice(d["h"], tol), "height"))
+        bottom = d.get("from", 1) < 0
+        face = "bottom face" if bottom else "top face"
+        P.append((f"{n}_d", _nice(d["d"], tol), f"diameter at the {face}"))
+        P.append((f"{n}_h", _nice(d["h"], tol),
+                  "height from the bottom face" if bottom else "height"))
         P.append((f"{n}_x", _nice(d["x"], tol), ""))
         P.append((f"{n}_y", _nice(d["y"], tol), ""))
+        if bottom:
+            # -1 grows along -Z from the bottom face. 1 moves the boss to the top.
+            P.append((f"{n}_side", -1.0,
+                      "direction: -1 along -Z from the bottom face, 1 along +Z from the top face"))
         if "top_d" in d:
             P.append((f"{n}_top_d", _nice(d["top_d"], tol), "top diameter"))
     for i, d in enumerate(feats.get("holes") or [], 1):
@@ -1946,13 +2043,23 @@ def _along(m, regions, tol, axis: int) -> dict:
     if length <= gap:
         raise _Reject("the extrusion length is zero", 2)
     extent = m.vertices[:, axis]
-    if abs(float(extent.min()) - origin) > gap:
+    boss_gap = _eps(tol, 0.35)
+    tops = [item for item in boss_preview if item.get("side", 1) > 0]
+    bottoms = [item for item in boss_preview if item.get("side", 1) < 0]
+    if bottoms:
+        if abs(origin - float(bottoms[0]["z1"])) > boss_gap:
+            raise _Reject(
+                "a boss does not start on the bottom face of the extruded outline", 6)
+        below = m.vertices[extent < origin - gap]
+        if not _within_bosses(below, bottoms, boss_gap):
+            raise _Reject("the solid sticks out past the two end faces", 3)
+    elif abs(float(extent.min()) - origin) > gap:
         raise _Reject("the solid sticks out past the two end faces", 3)
-    if boss_preview:
-        if abs(end - boss_preview[0]["z0"]) > _eps(tol, 0.35):
+    if tops:
+        if abs(end - float(tops[0]["z0"])) > boss_gap:
             raise _Reject("a boss does not start on the top face of the extruded outline", 6)
         above = m.vertices[extent > end + gap]
-        if not _within_bosses(above, boss_preview, _eps(tol, 0.35)):
+        if not _within_bosses(above, tops, boss_gap):
             raise _Reject("the solid sticks out past the two end faces", 3)
     elif abs(float(extent.max()) - end) > gap:
         raise _Reject("the solid sticks out past the two end faces", 3)

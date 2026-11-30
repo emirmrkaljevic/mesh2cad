@@ -474,6 +474,8 @@ def _classify(name: str, note: str, value) -> tuple[str, str | None]:
         return "position", "mm"
     if name.endswith("_depth"):
         return "depth", "mm"
+    if re.fullmatch(r"boss_\d+_side", name):
+        return "direction", None
     if name.endswith("_d") or re.fullmatch(r"slot_\d+_w", name):
         return "diameter", "mm"
     if (re.fullmatch(r"boss_\d+_fillet", name) or name.endswith(("_r", "_r0", "_r1"))
@@ -610,6 +612,14 @@ def _check_scalar(name: str, value: float, kind: str, scalars: dict[str, float])
 
 
 def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
+    side = re.fullmatch(r"boss_(\d+)_side", name)
+    if side:
+        if abs(abs(value) - 1.0) > 1e-9:
+            raise GeometryError(
+                f"{name}={format_number(value)} must be -1 (along -Z, the bottom face) "
+                f"or 1 (along +Z, the top face)"
+            )
+        return
     fillet = re.fullmatch(r"boss_(\d+)_fillet", name)
     if fillet:
         height = scalars.get(f"boss_{fillet.group(1)}_h")

@@ -45,7 +45,7 @@ from pathlib import Path
 import trimesh
 
 from .csg import _OVERLAP, _fmt_py, _grown_expr, _hole_limits, _names, _param_rows
-from .extrude import (profile_cbore_cutter, profile_csk_exprs, profile_cutter,
+from .extrude import (boss_base_z, profile_cbore_cutter, profile_csk_exprs, profile_cutter,
                       profile_parameters, profile_point_lists)
 from .patterns import iter_box_patterns, iter_bracket_patterns, pattern_attempts, python_pattern_cuts
 from .slots import FREECAD_SLOT_FN, freecad_slot_cut
@@ -523,6 +523,13 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
         )
     for i, boss in enumerate(feats.get("bosses") or [], 1):
         n = f"boss_{i}"
+        if boss.get("from", 1) < 0:
+            z = boss_base_z(n, boss, "freecad")
+            body.append(
+                f"result = result.fuse(Part.makeCylinder({n}_d / 2, {n}_h, "
+                f"App.Vector({n}_x, {n}_y, {z}), App.Vector(0, 0, 1)))"
+            )
+            continue
         if "top_d" in boss:
             body.append(
                 f"result = result.fuse(Part.makeCone({n}_d / 2, {n}_top_d / 2, {n}_h, "
