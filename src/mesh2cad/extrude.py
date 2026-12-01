@@ -7,11 +7,13 @@ extrusion may be counterbored. On a Z extrusion a vertical through-hole may
 also be countersunk, opening on the top or the bottom face (``hole_N_csk_d``,
 ``hole_N_csk_angle``), including a 45 degree mouth, which is a 90 degree
 countersink. A Z extrusion may also carry round bosses on its top face
-(``boss_N_d``, ``boss_N_h``, ``boss_N_x``, ``boss_N_y``) or, for a straight
-cylinder, on its bottom face. A bottom boss points along -Z.
-``boss_N_side`` is -1 for that boss and 1 moves it onto the top face. A cone
-frustum whose axis is Z, standing on the top face and ending on a plane
-perpendicular to Z, adds ``boss_N_top_d``. A straight boss does not. When every
+(``boss_N_d``, ``boss_N_h``, ``boss_N_x``, ``boss_N_y``) or on its bottom
+face. A bottom boss points along -Z. ``boss_N_side`` is -1 for that boss and
+1 moves it onto the top face. A cone frustum whose axis is Z, standing on
+the top face or hanging from the bottom face, and ending on a plane
+perpendicular to Z, adds ``boss_N_top_d`` (the free end). ``boss_N_d`` stays
+the diameter at the face. A straight boss does not grow ``boss_N_top_d``.
+When every
 vertical corner of a Z extrusion, convex and concave, shares one radius, that
 radius is ``outline_fillet_r`` and ``outline`` stays the sharp polygon the
 walls meet at. The outline vertices and the extrusion length become named
@@ -933,10 +935,11 @@ def _outward_cone_groups(mesh, regions, tol):
 
 
 def _z_cone_boss_plan(mesh, caps, regions, tol):
-    """Tapered top bosses on a Z extrusion, and the end caps that belong to them.
+    """Tapered bosses on a Z extrusion, and the end caps that belong to them.
 
-    Returns ``(previews, drop_caps, used_region_ids)``. An outward Z cone that
-    is not a frustum standing on one top face raises :class:`_Reject`, except
+    Returns ``(previews, drop_caps, used_region_ids)``. ``side`` 1 stands on
+    the top face. ``side`` -1 hangs from the bottom face and points along -Z.
+    An outward Z cone that is neither of those raises :class:`_Reject`, except
     a 45 degree cone, which is left for the chamfer path. No outward cone
     returns empty lists.
     """
@@ -996,7 +999,7 @@ def _z_cone_boss_plan(mesh, caps, regions, tol):
         flat_top = bool(hi_disk) or _absorbed_cap(verts, z_hi, point, r_hi, tol)
         if lo_broad and flat_top:
             previews.append({
-                "point": point,
+                "point": np.asarray(center_lo, float),
                 "radius": max(float(r_lo), float(r_hi)),
                 "z0": z_lo,
                 "z1": z1,
@@ -1007,21 +1010,58 @@ def _z_cone_boss_plan(mesh, caps, regions, tol):
             drop.extend(hi_disk)
             used.update(id(region) for region in group["regs"])
             continue
-        if lo_disk and hi_broad and not hi_disk:
-            raise _Reject(
-                "a boss on the bottom face of an extruded outline is not supported yet", 6)
+        # A broad face above the cone is the plate bottom. The free end is the
+        # disk below it, or the vertices piled there when that disk was merged
+        # into the cone. The boss points along -Z. A disk at the high end is
+        # the part of the face the plate does not cover, or it closes a hole.
+        flat_bottom = bool(lo_disk) or _absorbed_cap(verts, z_lo, center_lo, r_lo, tol)
+        if hi_broad and not lo_broad and flat_bottom:
+            previews.append({
+                "point": np.asarray(center_hi, float),
+                "radius": max(float(r_lo), float(r_hi)),
+                "z0": z0,
+                "z1": z_hi,
+                "z_lo": z_lo,
+                "z_hi": z_hi,
+                "cone": cone,
+                "side": -1,
+            })
+            drop.extend(lo_disk)
+            used.update(id(region) for region in group["regs"])
+            skip = {id(cap) for cap in (*lo_disk, *hi_disk, *hi_broad)}
+            wider = max(float(r_lo), float(r_hi))
+            for cap in caps:
+                if id(cap) in skip:
+                    continue
+                coord = _plane_coord(cap.surface, 2)
+                if (z_lo + gap < coord < z_hi - gap
+                        and _disk_cap(mesh, cap, center_hi, wider, tol)):
+                    drop.append(cap)
+            continue
         if near_45:
             continue
         raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
-    if previews:
-        base = previews[0]["z0"]
-        if any(abs(item["z0"] - base) > gap for item in previews):
+    tops = [item for item in previews if item["side"] > 0]
+    bottoms = [item for item in previews if item["side"] < 0]
+    if tops:
+        base = tops[0]["z0"]
+        if any(abs(item["z0"] - base) > gap for item in tops):
             raise _Reject("a boss does not start on the top face of the extruded outline", 6)
+    if bottoms:
+        base = bottoms[0]["z1"]
+        if any(abs(item["z1"] - base) > gap for item in bottoms):
+            raise _Reject(
+                "a boss does not start on the bottom face of the extruded outline", 6)
     return previews, drop, used
 
 
 def _cone_boss_features(previews, tol, origin, length, outline, cutouts, plane_coords):
-    """Boss dicts for the cone previews already accepted as top bosses."""
+    """Boss dicts for cone previews already accepted as top or bottom bosses.
+
+    ``boss_N_d`` is the diameter at the face. ``boss_N_top_d`` is the free end,
+    and only when the two differ by more than the usual radius gap. A bottom
+    boss has ``from`` -1.
+    """
     if not previews:
         return []
     gap = _eps(tol)
@@ -1031,37 +1071,45 @@ def _cone_boss_features(previews, tol, origin, length, outline, cutouts, plane_c
     bosses = []
     for preview in previews:
         cone = preview["cone"]
-        z0 = _snap(float(preview["z0"]), plane_coords[2], snap)
-        z1 = _snap(float(preview["z_hi"]), plane_coords[2], snap)
-        if abs(z0 - top) > gap:
-            if z1 <= origin + gap and z0 < origin - gap:
+        side = int(preview.get("side", 1))
+        if side < 0:
+            z_face = _snap(float(preview["z1"]), plane_coords[2], snap)
+            z_free = _snap(float(preview.get("z_lo", preview["z0"])), plane_coords[2], snap)
+            if abs(z_face - float(origin)) > gap:
                 raise Unsupported(
-                    "a boss on the bottom face of an extruded outline is not supported yet")
-            raise Unsupported("a boss does not start on the top face of the extruded outline")
-        height = z1 - top
+                    "a boss does not start on the bottom face of the extruded outline")
+            height = float(origin) - z_free
+            face_z, free_z = z_face, z_free
+        else:
+            z_face = _snap(float(preview["z0"]), plane_coords[2], snap)
+            z_free = _snap(float(preview["z_hi"]), plane_coords[2], snap)
+            if abs(z_face - top) > gap:
+                raise Unsupported("a boss does not start on the top face of the extruded outline")
+            height = z_free - top
+            face_z, free_z = z_face, z_free
         if height <= gap:
             raise Unsupported("a tapered boss on an extruded outline is not supported yet")
-        center_pt = _cone_point_at(cone, z0, 2)
+        center_pt = _cone_point_at(cone, face_z, 2)
         if center_pt is None:
             raise Unsupported("a tapered boss on an extruded outline is not supported yet")
-        r0 = _cone_radius_at(cone, z0, 2)
-        r1 = _cone_radius_at(cone, z1, 2)
-        if not (math.isfinite(r0) and math.isfinite(r1) and r0 > gap and r1 > gap):
+        r_face = _cone_radius_at(cone, face_z, 2)
+        r_free = _cone_radius_at(cone, free_z, 2)
+        if not (math.isfinite(r_face) and math.isfinite(r_free) and r_face > gap and r_free > gap):
             raise Unsupported("a tapered boss on an extruded outline is not supported yet")
         center = (float(center_pt[0]), float(center_pt[1]))
-        for radius in (r0, r1):
+        for radius in (r_face, r_free):
             if not _circle_inside(center, radius, outline, cutouts, slack):
                 raise Unsupported("a boss is partly outside the extruded outline")
         boss = {
-            "d": 2.0 * float(r0),
+            "d": 2.0 * float(r_face),
             "h": float(height),
             "axis": "Z",
-            "from": 1,
+            "from": side,
             "x": center[0],
             "y": center[1],
         }
-        if real_taper(boss["d"], 2.0 * float(r1), tol):
-            boss["top_d"] = 2.0 * float(r1)
+        if real_taper(boss["d"], 2.0 * float(r_free), tol):
+            boss["top_d"] = 2.0 * float(r_free)
         bosses.append(boss)
     return bosses
 
@@ -1594,19 +1642,37 @@ def profile_csk_exprs(hole: dict, name: str, lang: str) -> tuple[str, str, str, 
 
 
 def boss_base_z(name: str, boss: dict, lang: str) -> str:
-    """Z of the lower end of a straight Z boss, as a script expression.
+    """Z of the lower end of a Z boss, as a script expression.
 
     A top boss starts on the top face. A bottom boss (``boss_N_side`` -1)
     starts ``boss_N_h`` below the bottom face and grows along +Z up to that
     face. Setting the side to 1 moves that boss onto the top face. ``lang``
     is ``openscad`` or anything else (CadQuery and FreeCAD share the Python
-    conditional).
+    conditional). A frustum uses the same placement: the low end is the free
+    end when ``side`` is -1, and the face when ``side`` is 1.
     """
     if boss.get("from", 1) > 0:
         return "extrude_0 + extrude_len"
     if lang == "openscad":
         return f"extrude_0 + ({name}_side < 0 ? {name}_side * {name}_h : extrude_len)"
     return f"extrude_0 + ({name}_side * {name}_h if {name}_side < 0 else extrude_len)"
+
+
+def boss_frustum_ends(name: str, lang: str) -> tuple[str, str]:
+    """``(low, high)`` diameter expressions of a bottom frustum along +Z.
+
+    The solid starts at :func:`boss_base_z`. ``side`` -1 starts at the free
+    end, so the low diameter is ``top_d`` and the high diameter is ``d``.
+    ``side`` 1 starts on the top face, so those two are swapped. ``lang`` is
+    ``openscad`` or Python (CadQuery and FreeCAD).
+    """
+    if lang == "openscad":
+        low = f"({name}_side < 0 ? {name}_top_d : {name}_d)"
+        high = f"({name}_side < 0 ? {name}_d : {name}_top_d)"
+    else:
+        low = f"({name}_top_d if {name}_side < 0 else {name}_d)"
+        high = f"({name}_d if {name}_side < 0 else {name}_top_d)"
+    return low, high
 
 
 def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
@@ -1993,9 +2059,10 @@ def _along(m, regions, tol, axis: int) -> dict:
     cone_preview = []
     used_cones: set = set()
     if axis == 2:
-        # A frustum on the top face is a boss (boss_N_top_d). Name it before
-        # its top disk is read as another end. A 45 degree cone that is not
-        # that boss stays on the chamfer path.
+        # A frustum on the top or the bottom face is a boss (boss_N_top_d,
+        # and boss_N_side on the bottom). Name it before its end disk is read
+        # as another end. A 45 degree cone that is not that boss stays on the
+        # chamfer path.
         cone_preview, cone_drop, used_cones = _z_cone_boss_plan(m, caps, regions, tol)
         boss_preview, drop_caps = _z_boss_plan(m, caps, cylinders, tol)
         drop_caps = list(drop_caps) + list(cone_drop)

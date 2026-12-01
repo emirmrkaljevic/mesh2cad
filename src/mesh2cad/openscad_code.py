@@ -47,9 +47,9 @@ from pathlib import Path
 
 import trimesh
 
-from .extrude import (boss_base_z, outline_fillet_limit, profile_cbore_cutter,
-                      profile_csk_exprs, profile_cutter, profile_parameters,
-                      profile_point_lists)
+from .extrude import (boss_base_z, boss_frustum_ends, outline_fillet_limit,
+                      profile_cbore_cutter, profile_csk_exprs, profile_cutter,
+                      profile_parameters, profile_point_lists)
 from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parameters,
                          bracket_profile_exprs, cbore_cut_span, chamfer_is_square,
                          deviation_problem, hole_cut_span, iter_bracket_holes,
@@ -673,10 +673,17 @@ def _profile_model(feats: dict) -> list[str]:
         n = f"boss_{i}"
         if boss.get("from", 1) < 0:
             z = boss_base_z(n, boss, "openscad")
-            bosses.append(
-                f"translate([{n}_x, {n}_y, {z}])\n"
-                f"  cylinder(h={n}_h, d={n}_d);"
-            )
+            if "top_d" in boss:
+                low, high = boss_frustum_ends(n, "openscad")
+                bosses.append(
+                    f"translate([{n}_x, {n}_y, {z}])\n"
+                    f"  cylinder(h={n}_h, d1={low}, d2={high});"
+                )
+            else:
+                bosses.append(
+                    f"translate([{n}_x, {n}_y, {z}])\n"
+                    f"  cylinder(h={n}_h, d={n}_d);"
+                )
             continue
         if "top_d" in boss:
             bosses.append(

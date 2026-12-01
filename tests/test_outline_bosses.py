@@ -214,7 +214,7 @@ def test_boss_partly_outside_the_outline_is_refused():
 
 
 def test_straight_boss_on_the_bottom_face_is_a_parameter():
-    """A straight bottom boss is boss_N_side = -1. The tapered case stays refused."""
+    """A straight bottom boss is boss_N_side = -1 and does not grow a top diameter."""
     solid = _l().union(cq.Workplane().add(
         cq.Solid.makeCylinder(5.0, 8.0, cq.Vector(10.0, 9.0, -8.0), cq.Vector(0, 0, 1))))
     mesh = to_mesh(solid)
@@ -235,11 +235,25 @@ def test_boss_on_a_side_face_is_refused():
     assert "a boss on a side face of an extruded outline is not supported yet" in _refuse(solid)
 
 
-def test_tapered_boss_on_the_bottom_is_refused():
-    """A frustum under the plate is not the top-face boss."""
+def test_tapered_boss_on_the_bottom_is_a_parameter():
+    """A frustum under the plate is boss_N_side = -1 and boss_N_top_d at the free end.
+
+    makeCone(4, 6, 8) from z=-8 grows along +Z, so the face at z=0 is Ø12 and
+    the free end is Ø8.
+    """
     cone = cq.Solid.makeCone(4.0, 6.0, 8.0, cq.Vector(10.0, 9.0, -8.0), cq.Vector(0, 0, 1))
     solid = _l().union(cq.Workplane().add(cone))
-    assert "a boss on the bottom face of an extruded outline is not supported yet" in _refuse(solid)
+    mesh = to_mesh(solid)
+    res = convert_mesh(mesh, tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= max(4 * res.tol, 0.1)
+    assert q["volume_error_pct"] <= 1.0
+    params = _params(code)
+    assert params["boss_1_side"] == -1.0
+    assert params["boss_1_d"] == pytest.approx(12.0, abs=0.05)
+    assert params["boss_1_top_d"] == pytest.approx(8.0, abs=0.05)
+    assert params["boss_1_h"] == pytest.approx(8.0, abs=0.05)
+    assert "boss_1_top_d if boss_1_side < 0 else boss_1_d" in code
 
 
 def test_hole_that_meets_a_boss_and_stops_is_refused():
