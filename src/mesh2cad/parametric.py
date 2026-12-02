@@ -1385,6 +1385,8 @@ _OUTLINE_KEPT = (
     "a boss on the bottom face",
     "a boss does not start on the bottom face",
     "a boss on a side face",
+    "a boss circle does not lie inside the side wall",
+    "a hole along a side boss",
     "a boss does not start on the top face of the extruded outline",
     "a tapered boss on an extruded outline",
     "a hole meets a boss",

@@ -29,7 +29,9 @@ that share one radius are ``edges("|Z").fillet(outline_fillet_r)`` on that
 sharp outline. A straight round boss on the top
 face of a Z extrusion is fused after that (``boss_N_d``, ``boss_N_h``,
 ``boss_N_x``, ``boss_N_y``). The same boss on the bottom face points along
--Z and adds ``boss_N_side`` (-1; 1 moves it to the top face). A cone frustum
+-Z and adds ``boss_N_side`` (-1; 1 moves it to the top face). A straight
+round boss on a flat side wall adds ``boss_N_z``, the in-wall coordinate,
+and ``boss_N_dir``. A cone frustum
 on either face adds ``boss_N_top_d``. A part that is a few of those
 extrusions (their intersection, a union of partial-depth extrusions, or one
 minus cuts along the other axes, plus a counterbored hole or a planar clip)
@@ -42,8 +44,9 @@ from __future__ import annotations
 import numpy as np
 import trimesh
 
-from .extrude import (boss_base_z, boss_frustum_ends, profile_cbore_cutter, profile_csk_exprs,
-                      profile_cutter, profile_parameters, profile_point_lists)
+from .extrude import (SIDE_WALL_PY, boss_base_z, boss_frustum_ends, profile_cbore_cutter,
+                      profile_csk_exprs, profile_cutter, profile_has_side_boss,
+                      profile_parameters, profile_point_lists, side_boss_solid)
 from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parameters,
                          bracket_profile_exprs, cadquery_axis_dir, cbore_cut_span,
                          chamfer_is_square, deviation_problem, extract, hole_cut_span,
@@ -115,11 +118,16 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
         # The sharp outline is filleted before cutouts, so a polygonal opening
         # keeps square corners and only the outline's vertical edges round.
         body.append('result = result.edges("|Z").fillet(outline_fillet_r)')
+    if profile_has_side_boss(feats):
+        body.append(SIDE_WALL_PY)
     for i, _loop in enumerate(pr["cutouts"], 1):
         body.append(f"result = result.cut({wp}")
         body.append(f"                     .polyline(cutout_{i}).close().extrude(extrude_len))")
     for i, boss in enumerate(feats.get("bosses") or [], 1):
         n = f"boss_{i}"
+        if boss.get("axis", "Z") != "Z":
+            body.extend(side_boss_solid(n, boss, "cadquery"))
+            continue
         if boss.get("from", 1) < 0:
             z = boss_base_z(n, boss, "cadquery")
             if "top_d" in boss:

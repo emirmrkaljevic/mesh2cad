@@ -229,10 +229,11 @@ def test_straight_boss_on_the_bottom_face_is_a_parameter():
     assert "boss_1_side" in code
 
 
-def test_boss_on_a_side_face_is_refused():
+def test_boss_circle_that_leaves_the_side_wall_is_refused():
+    """Ø8 does not fit on a 6 mm wall, so the circle stays refused."""
     solid = _l().union(cq.Workplane().add(
         cq.Solid.makeCylinder(4.0, 8.0, cq.Vector(48.0, 9.0, 3.0), cq.Vector(1, 0, 0))))
-    assert "a boss on a side face of an extruded outline is not supported yet" in _refuse(solid)
+    assert "a boss circle does not lie inside the side wall" in _refuse(solid)
 
 
 def test_tapered_boss_on_the_bottom_is_a_parameter():

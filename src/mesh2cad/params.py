@@ -474,7 +474,7 @@ def _classify(name: str, note: str, value) -> tuple[str, str | None]:
         return "position", "mm"
     if name.endswith("_depth"):
         return "depth", "mm"
-    if re.fullmatch(r"boss_\d+_side", name):
+    if re.fullmatch(r"boss_\d+_side", name) or re.fullmatch(r"boss_\d+_dir", name):
         return "direction", None
     if name.endswith("_d") or re.fullmatch(r"slot_\d+_w", name):
         return "diameter", "mm"
@@ -611,7 +611,22 @@ def _check_scalar(name: str, value: float, kind: str, scalars: dict[str, float])
     _check_boss(name, value, scalars)
 
 
+def _side_dir_code(value: float) -> int | None:
+    for code in (1, -1, 2, -2):
+        if abs(float(value) - code) <= 1e-9:
+            return code
+    return None
+
+
 def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
+    direct = re.fullmatch(r"boss_(\d+)_dir", name)
+    if direct:
+        if _side_dir_code(value) is None:
+            raise GeometryError(
+                f"{name}={format_number(value)} must be -2 (along -Y), -1 (along -X), "
+                f"1 (along +X), or 2 (along +Y)"
+            )
+        return
     side = re.fullmatch(r"boss_(\d+)_side", name)
     if side:
         if abs(abs(value) - 1.0) > 1e-9:
@@ -778,11 +793,16 @@ def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
 
 
 def _check_outline_bosses(scalars, solids, mode: str) -> None:
-    """A boss on a single Z extrusion has to stay inside that outline."""
+    """A boss on a single Z extrusion has to stay inside that outline.
+
+    A side boss has to stay on one flat wall, inside that wall's height and
+    its in-plane extent.
+    """
     if "extrude_len" not in scalars or "base_x" in scalars or "base_x0" in scalars:
         return
     if mode != "single" or len(solids) != 1 or solids[0].axis != "Z":
         return
+    _check_side_bosses(scalars, solids[0])
     for name, value in scalars.items():
         matched = re.fullmatch(r"boss_(\d+)_(?:top_d|d)", name)
         if not matched:
@@ -793,6 +813,67 @@ def _check_outline_bosses(scalars, solids, mode: str) -> None:
         _require_fit(
             name, value / 2.0, "Z", (scalars[f"boss_{idx}_x"], scalars[f"boss_{idx}_y"]),
             solids, mode, label=name, noun="boss",
+        )
+
+
+def _check_side_bosses(scalars, solid) -> None:
+    """Refuse a side boss whose circle leaves its wall, or whose direction is wrong."""
+    from .extrude import side_wall_match
+
+    outline = solid.outline
+    z0 = float(scalars.get("extrude_0", 0.0))
+    length = float(scalars["extrude_len"])
+    fillet = float(scalars.get("outline_fillet_r", 0.0))
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"boss_(\d+)_dir", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        code = _side_dir_code(value)
+        if code is None:
+            continue
+        along_name = f"boss_{idx}_y" if abs(code) == 1 else f"boss_{idx}_x"
+        other_name = f"boss_{idx}_x" if abs(code) == 1 else f"boss_{idx}_y"
+        if along_name not in scalars:
+            axis = "X" if abs(code) == 1 else "Y"
+            use = "-1 or 1" if abs(code) == 2 else "-2 or 2"
+            raise GeometryError(
+                f"{name}={format_number(value)} points along {axis}, but this boss is placed "
+                f"with {other_name}. Use {use}."
+            )
+        if f"boss_{idx}_z" not in scalars or f"boss_{idx}_d" not in scalars:
+            continue
+        along = float(scalars[along_name])
+        radius = float(scalars[f"boss_{idx}_d"]) / 2.0
+        z = float(scalars[f"boss_{idx}_z"])
+        _edge, reason = side_wall_match(
+            outline, code, along, radius, z, z0, length, fillet, slack=0.05,
+        )
+        if reason is None:
+            continue
+        if reason == "z":
+            raise GeometryError(
+                f"boss_{idx}_z={format_number(z)} does not fit: the boss circle leaves the side wall"
+            )
+        if reason == "none":
+            raise GeometryError(
+                f"{name}={format_number(value)} does not fit: no flat wall of the outline faces that way"
+            )
+        if reason == "many":
+            raise GeometryError(
+                f"{along_name}={format_number(along)} does not fit: the boss sits on more than one wall"
+            )
+        # A center that still lies on the wall means the diameter is what spills over.
+        _center, center_reason = side_wall_match(
+            outline, code, along, 0.0, z, z0, length, fillet, slack=0.05,
+        )
+        if center_reason is None:
+            raise GeometryError(
+                f"boss_{idx}_d={format_number(radius * 2.0)} does not fit: "
+                f"the boss circle leaves the side wall"
+            )
+        raise GeometryError(
+            f"{along_name}={format_number(along)} does not fit: the boss circle leaves the side wall"
         )
 
 

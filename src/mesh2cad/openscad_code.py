@@ -47,9 +47,10 @@ from pathlib import Path
 
 import trimesh
 
-from .extrude import (boss_base_z, boss_frustum_ends, outline_fillet_limit,
+from .extrude import (SIDE_WALL_SCAD, boss_base_z, boss_frustum_ends, outline_fillet_limit,
                       profile_cbore_cutter, profile_csk_exprs, profile_cutter,
-                      profile_parameters, profile_point_lists)
+                      profile_has_side_boss, profile_parameters, profile_point_lists,
+                      side_boss_solid)
 from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parameters,
                          bracket_profile_exprs, cbore_cut_span, chamfer_is_square,
                          deviation_problem, hole_cut_span, iter_bracket_holes,
@@ -671,6 +672,9 @@ def _profile_model(feats: dict) -> list[str]:
     bosses = []
     for i, boss in enumerate(feats.get("bosses") or [], 1):
         n = f"boss_{i}"
+        if boss.get("axis", "Z") != "Z":
+            bosses.append(side_boss_solid(n, boss, "openscad"))
+            continue
         if boss.get("from", 1) < 0:
             z = boss_base_z(n, boss, "openscad")
             if "top_d" in boss:
@@ -696,7 +700,11 @@ def _profile_model(feats: dict) -> list[str]:
                 f"  cylinder(h={n}_h, d={n}_d);"
             )
     solids = [placed, *bosses]
-    lines = ["// --- model ---", "module mesh2cad_part() {"]
+    lines = ["// --- model ---"]
+    if profile_has_side_boss(feats):
+        lines.append(SIDE_WALL_SCAD)
+        lines.append("")
+    lines.append("module mesh2cad_part() {")
     for height in heights:
         lines.append(f"  {height}")
     indent = 2 if holes else 1
