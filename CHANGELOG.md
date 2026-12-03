@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.36.0 - 2026-12-03
 
 - Parametric CadQuery, OpenSCAD, and FreeCAD export write a round hole coaxial with a straight side-wall boss on a single Z extrusion. The hole shares the boss axis, the position on the wall, and `boss_N_dir`. The diameter is `boss_N_hole_d`. A blind hole adds `boss_N_hole_depth`, measured from the boss end face, and that depth may stop inside the boss or continue into the wall. A through hole has no depth: it passes through the boss and out the far side of the wall. CadQuery and FreeCAD cut `makeCylinder` along that axis. OpenSCAD subtracts a rotated `cylinder`. `mesh2cad edit`, `mesh2cad params`, and the MCP tools `list_params` / `edit_params` list and edit those numbers. `boss_N_hole_d` at or below 0 is refused. `boss_N_hole_d` that is not smaller than `boss_N_d` is refused. `boss_N_hole_depth` at or below 0 is refused. Nothing is written in those cases.
 - The accuracy gate is unchanged: max deviation at most max(4·tol, 0.1), volume error at most 1%.
