@@ -45,9 +45,11 @@ from pathlib import Path
 import trimesh
 
 from .csg import _OVERLAP, _fmt_py, _grown_expr, _hole_limits, _names, _param_rows
-from .extrude import (SIDE_WALL_PY, boss_base_z, boss_frustum_ends, profile_cbore_cutter,
-                      profile_csk_exprs, profile_cutter, profile_has_side_boss,
-                      profile_parameters, profile_point_lists, side_boss_solid)
+from .extrude import (SIDE_FAR_PY, SIDE_WALL_PY, boss_base_z, boss_frustum_ends,
+                      profile_cbore_cutter, profile_csk_exprs, profile_cutter,
+                      profile_has_side_boss, profile_has_side_through_hole,
+                      profile_parameters, profile_point_lists, side_boss_hole_cut,
+                      side_boss_solid)
 from .patterns import iter_box_patterns, iter_bracket_patterns, pattern_attempts, python_pattern_cuts
 from .slots import FREECAD_SLOT_FN, freecad_slot_cut
 from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parameters,
@@ -526,6 +528,9 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
         n = f"boss_{i}"
         if boss.get("axis", "Z") != "Z":
             body.extend(side_boss_solid(n, boss, "freecad"))
+            cut = side_boss_hole_cut(n, boss, "freecad")
+            if cut:
+                body.extend(cut)
             continue
         if boss.get("from", 1) < 0:
             z = boss_base_z(n, boss, "freecad")
@@ -568,6 +573,8 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
     helpers = [_EXTRUDE_FN]
     if profile_has_side_boss(feats):
         helpers.append(SIDE_WALL_PY)
+    if profile_has_side_through_hole(feats):
+        helpers.append(SIDE_FAR_PY)
     return _finish(_head(source), _number_lines(numbers, lists), helpers, body)
 
 

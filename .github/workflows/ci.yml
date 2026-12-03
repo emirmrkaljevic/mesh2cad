@@ -30,6 +30,7 @@ jobs:
               tests/test_hole_patterns.py
               tests/test_bracket_holes.py
               tests/test_outline_bosses.py
+              tests/test_side_outline_bosses.py
               tests/test_bottom_bosses.py
               tests/test_tapered_bosses.py
               tests/test_tapered_bottom_bosses.py

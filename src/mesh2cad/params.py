@@ -832,6 +832,15 @@ def _check_side_bosses(scalars, solid) -> None:
         code = _side_dir_code(value)
         if code is None:
             continue
+        hole_name = f"boss_{idx}_hole_d"
+        if hole_name in scalars and f"boss_{idx}_d" in scalars:
+            hole_d = float(scalars[hole_name])
+            boss_d = float(scalars[f"boss_{idx}_d"])
+            if hole_d >= boss_d - 1e-9:
+                raise GeometryError(
+                    f"{hole_name}={format_number(hole_d)} must be smaller than "
+                    f"boss_{idx}_d ({format_number(boss_d)})"
+                )
         along_name = f"boss_{idx}_y" if abs(code) == 1 else f"boss_{idx}_x"
         other_name = f"boss_{idx}_x" if abs(code) == 1 else f"boss_{idx}_y"
         if along_name not in scalars:
