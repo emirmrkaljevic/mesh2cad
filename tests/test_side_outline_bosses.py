@@ -249,12 +249,197 @@ def test_edit_lists_and_checks_a_side_boss(tmp_path):
         edit_script(str(script), {"boss_1_z": 1})
 
 
-def test_hole_along_a_side_boss_is_refused():
-    plate = cq.Workplane("XY").polyline(PLATE).close().extrude(12)
-    pin = cq.Solid.makeCylinder(4.0, 10.0, cq.Vector(40.0, 15.0, 6.0), cq.Vector(1, 0, 0))
-    hole = cq.Solid.makeCylinder(2.0, 60.0, cq.Vector(-1.0, 15.0, 6.0), cq.Vector(1, 0, 0))
-    message = _refuse(plate.union(cq.Workplane().add(pin)).cut(cq.Workplane().add(hole)))
-    assert "a hole along a side boss is not supported yet" in message
+def _holed(solid, radius, length, origin, direction):
+    hole = cq.Solid.makeCylinder(radius, length, cq.Vector(*origin), cq.Vector(*direction))
+    return solid.cut(cq.Workplane().add(hole))
+
+
+def _plate_blind(depth=6.0):
+    """Ø4 hole, ``depth`` mm from the boss end face (x = 50)."""
+    return _holed(_plate(), 2.0, depth, (50.0 - depth, 15.0, 6.0), (1, 0, 0))
+
+
+def _plate_through():
+    """Ø4 hole through the boss and out the far side of the plate."""
+    return _holed(_plate(), 2.0, 52.0, (-1.0, 15.0, 6.0), (1, 0, 0))
+
+
+def _ell_blind(depth=6.0):
+    """Ø4 hole, ``depth`` mm from the boss end face (y = -10)."""
+    return _holed(_ell(), 2.0, depth, (24.0, -10.0, 6.0), (0, 1, 0))
+
+
+def _ell_through():
+    """Ø4 hole through the boss and out the far side of the foot."""
+    return _holed(_ell(), 2.0, 30.0, (24.0, -11.0, 6.0), (0, 1, 0))
+
+
+_HOLES = {
+    ("plate", "blind"): (_plate_blind, _expect_plate, 6.0),
+    ("plate", "through"): (_plate_through, _expect_plate, None),
+    ("ell", "blind"): (_ell_blind, _expect_ell, 6.0),
+    ("ell", "through"): (_ell_through, _expect_ell, None),
+}
+
+
+def _expect_hole(code, tol, depth):
+    params = _params(code)
+    assert params["boss_1_hole_d"] == pytest.approx(4.0, abs=tol)
+    if depth is None:
+        assert "boss_1_hole_depth" not in params
+    else:
+        assert params["boss_1_hole_depth"] == pytest.approx(depth, abs=tol)
+    assert "hole_1_d" not in params
+    return params
+
+
+@pytest.mark.parametrize("seed", sweep([0, 1, 2]))
+@pytest.mark.parametrize("sigma", sweep([0.0, 0.05]))
+@pytest.mark.parametrize("shape, kind", [("plate", "blind"), ("plate", "through"),
+                                          ("ell", "blind"), ("ell", "through")])
+def test_cadquery_side_boss_hole(shape, kind, sigma, seed):
+    builder, expect, depth = _HOLES[(shape, kind)]
+    ref, mesh, tol = _mesh(builder(), sigma, seed)
+    res = convert_mesh(mesh, tol=tol, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    limit = max(4 * res.tol, 0.1)
+    assert q["max_deviation"] <= limit
+    assert q["volume_error_pct"] <= 1.0
+    slack = 0.05 if sigma == 0.0 else 0.15
+    expect(code, slack)
+    _expect_hole(code, slack, depth)
+    assert "makeCylinder(boss_1_hole_d / 2," in code
+    if depth is None:
+        assert "_side_far(outline, boss_1_dir" in code
+        assert "boss_1_hole_depth" not in code
+    else:
+        assert "boss_1_hole_depth" in code
+    against = cq_check(code, ref)
+    assert against["max_deviation"] < (0.05 if sigma == 0.0 else 0.25)
+    assert against["volume_error_pct"] < 0.5
+
+
+def _export(fn, res):
+    """The script when the gate passes, or None when the fit is refused."""
+    try:
+        return fn(res.mesh, res.regions, res.tol)
+    except Unsupported:
+        return None
+
+
+@pytest.mark.parametrize("seed", sweep([0, 1, 2]))
+@pytest.mark.parametrize("sigma", sweep([0.0, 0.05]))
+def test_cadquery_blind_hole_continues_into_the_wall(sigma, seed):
+    """Depth is measured from the end face, so it may pass the boss and stop in the wall.
+
+    At 0.05 mm one seed is not this vocabulary. Which tessellation crosses that
+    line is the fitter's, so a refusal is kept and a written script is checked.
+    """
+    ref, mesh, tol = _mesh(_plate_blind(14.0), sigma, seed)
+    res = convert_mesh(mesh, tol=tol, with_report=False)
+    got = _export(to_cadquery, res)
+    if sigma == 0.0:
+        assert got is not None
+    if got is None:
+        return
+    code, q = got
+    assert q["max_deviation"] <= max(4 * res.tol, 0.1)
+    assert q["volume_error_pct"] <= 1.0
+    slack = 0.05 if sigma == 0.0 else 0.15
+    _expect_plate(code, slack)
+    _expect_hole(code, slack, 14.0)
+    against = cq_check(code, ref)
+    assert against["max_deviation"] < (0.05 if sigma == 0.0 else 0.25)
+    assert against["volume_error_pct"] < 0.5
+
+
+@needs_openscad
+@pytest.mark.parametrize("seed", sweep([0, 1, 2]))
+@pytest.mark.parametrize("sigma", sweep([0.0, 0.05]))
+@pytest.mark.parametrize("shape, kind", [("plate", "blind"), ("plate", "through"),
+                                          ("ell", "blind"), ("ell", "through")])
+def test_openscad_side_boss_hole(shape, kind, sigma, seed, tmp_path):
+    builder, expect, depth = _HOLES[(shape, kind)]
+    ref, mesh, tol = _mesh(builder(), sigma, seed)
+    res = convert_mesh(mesh, tol=tol, with_report=False)
+    code, q = to_openscad(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= max(4 * res.tol, 0.1)
+    assert q["volume_error_pct"] <= 1.0
+    slack = 0.05 if sigma == 0.0 else 0.15
+    expect(code, slack)
+    _expect_hole(code, slack, depth)
+    assert "d=boss_1_hole_d);" in code
+    if depth is None:
+        assert "_side_far(outline, boss_1_dir" in code
+    against = scad_check(code, ref, tmp_path)
+    assert against["max_deviation"] < (0.05 if sigma == 0.0 else 0.25)
+    assert against["volume_error_pct"] < 0.5
+
+
+@pytest.mark.parametrize("seed", sweep([0, 1, 2]))
+@pytest.mark.parametrize("sigma", sweep([0.0, 0.05]))
+@pytest.mark.parametrize("shape, kind", [("plate", "blind"), ("ell", "through")])
+def test_freecad_macro_cuts_a_side_boss_hole(shape, kind, sigma, seed):
+    """The macro is written when the same gate passes.
+
+    ``freecadcmd`` is not required: without it the check is CadQuery's, and
+    the returned measurement is None.
+    """
+    builder, expect, depth = _HOLES[(shape, kind)]
+    _ref, mesh, tol = _mesh(builder(), sigma, seed)
+    res = convert_mesh(mesh, tol=tol, with_report=False)
+    code, q = to_freecad(res.mesh, res.regions, res.tol)
+    assert q is None or q["max_deviation"] <= max(4 * res.tol, 0.1)
+    slack = 0.05 if sigma == 0.0 else 0.15
+    expect(code, slack)
+    _expect_hole(code, slack, depth)
+    assert "Part.makeCylinder(boss_1_hole_d / 2," in code
+    if depth is None:
+        assert "def _side_far" in code
+
+
+def test_exporters_share_side_boss_hole_parameters():
+    _ref, mesh, tol = _mesh(_plate_blind(), 0.0, 0)
+    res = convert_mesh(mesh, tol=tol, with_report=False)
+    cq, _ = to_cadquery(res.mesh, res.regions, res.tol, verify=False)
+    scad, _ = to_openscad(res.mesh, res.regions, res.tol, verify=False)
+    macro, _ = to_freecad(res.mesh, res.regions, res.tol, verify=False)
+    assert _params(scad) == _params(cq) == _params(macro)
+    assert _params(cq)["boss_1_hole_depth"] == pytest.approx(6.0, abs=0.05)
+
+
+def test_edit_lists_and_checks_a_side_boss_hole(tmp_path):
+    _ref, mesh, tol = _mesh(_plate_blind(), 0.0, 0)
+    res = convert_mesh(mesh, tol=tol, with_report=False)
+    code, _ = to_cadquery(res.mesh, res.regions, res.tol, verify=False)
+    script = tmp_path / "plate.py"
+    script.write_text(code, encoding="utf-8")
+    listed = {item["name"]: item for item in list_parameters(str(script))["parameters"]}
+    assert listed["boss_1_hole_d"]["kind"] == "diameter"
+    assert listed["boss_1_hole_d"]["unit"] == "mm"
+    assert listed["boss_1_hole_depth"]["kind"] == "depth"
+    assert listed["boss_1_hole_depth"]["unit"] == "mm"
+    before = abs(run_script(code).volume)
+    edit_script(str(script), {"boss_1_hole_depth": 9}, output_path=str(tmp_path / "out.step"),
+                in_place=True)
+    text = script.read_text(encoding="utf-8")
+    assert re.search(r"^boss_1_hole_depth\s*=\s*9\.0", text, re.M)
+    # three more millimetres of a Ø4 hole
+    assert before - abs(run_script(text).volume) == pytest.approx(math.pi * 2.0 ** 2 * 3.0, rel=0.01)
+    with pytest.raises(GeometryError, match="boss_1_hole_d=8.0 must be smaller than boss_1_d"):
+        edit_script(str(script), {"boss_1_hole_d": 8})
+    with pytest.raises(GeometryError, match="boss_1_hole_d=0.0 must be greater than 0"):
+        edit_script(str(script), {"boss_1_hole_d": 0})
+    with pytest.raises(GeometryError, match="boss_1_hole_depth=-1.0 must be greater than 0"):
+        edit_script(str(script), {"boss_1_hole_depth": -1})
+
+
+def test_hole_on_a_side_boss_that_is_not_coaxial_is_refused():
+    """The hole cuts the boss, but its axis is parallel and offset."""
+    plate = _plate()
+    hole = cq.Solid.makeCylinder(1.5, 52.0, cq.Vector(-1.0, 16.5, 6.0), cq.Vector(1, 0, 0))
+    message = _refuse(plate.cut(cq.Workplane().add(hole)))
+    assert "a hole on a side boss is not coaxial" in message
 
 
 def test_boss_on_a_slanted_wall_is_refused():

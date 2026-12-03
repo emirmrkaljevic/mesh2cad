@@ -13,7 +13,10 @@ face. A bottom boss points along -Z. ``boss_N_side`` is -1 for that boss and
 wall, with its axis along X or Y and the circle inside that wall, uses
 ``boss_N_d``, ``boss_N_h``, ``boss_N_z``, the in-wall coordinate
 (``boss_N_y`` on an X wall, ``boss_N_x`` on a Y wall), and ``boss_N_dir``
-(1 along +X, -1 along -X, 2 along +Y, -2 along -Y). A cone frustum whose
+(1 along +X, -1 along -X, 2 along +Y, -2 along -Y). A round hole coaxial
+with that boss, opening on the end face, is ``boss_N_hole_d``. A blind hole
+adds ``boss_N_hole_depth``, measured from that face. A through hole has no
+depth: it passes through the boss and the wall. A cone frustum whose
 axis is Z, standing on the top face or hanging from the bottom face, and
 ending on a plane perpendicular to Z, adds ``boss_N_top_d`` (the free end).
 ``boss_N_d`` stays the diameter at the face. A straight boss does not grow
@@ -1064,8 +1067,78 @@ function _side_wall(outline, direction, along, radius, i=0) =
 '''.strip("\n")
 
 
+SIDE_FAR_PY = '''
+def _side_far(outline, direction, along):
+    """Far side of the wall a side-boss hole passes through."""
+    code = int(direction)
+    wall = _side_wall(outline, code, along, 0.0)
+    count = len(outline)
+    fixed = 1 if abs(code) == 1 else 0
+    vary = 0 if abs(code) == 1 else 1
+    hits = []
+    for i in range(count):
+        p = outline[i]
+        q = outline[(i + 1) % count]
+        a, b = p[fixed], q[fixed]
+        if abs(a - b) < 1e-9:
+            continue
+        if (a <= along < b) or (b <= along < a):
+            t = (along - a) / (b - a)
+            hits.append(p[vary] + t * (q[vary] - p[vary]))
+    hits.sort()
+    for i in range(0, len(hits) - 1, 2):
+        lo, hi = hits[i], hits[i + 1]
+        if code > 0 and abs(hi - wall) <= 1e-4:
+            return lo
+        if code < 0 and abs(lo - wall) <= 1e-4:
+            return hi
+    raise RuntimeError("side boss hole does not pass through one wall")
+'''.strip("\n")
+
+
+SIDE_FAR_SCAD = '''
+function _axis_hits(outline, along_is_y, at, i) =
+    i >= len(outline) ? [] :
+    let(
+        a = outline[i],
+        b = outline[(i + 1) % len(outline)],
+        u = along_is_y ? a[1] : a[0],
+        v = along_is_y ? b[1] : b[0],
+        c = along_is_y ? a[0] : a[1],
+        d = along_is_y ? b[0] : b[1],
+        cross = abs(u - v) > 0.0000001 && ((u <= at && at < v) || (v <= at && at < u))
+    )
+    cross
+        ? concat([c + (at - u) / (v - u) * (d - c)], _axis_hits(outline, along_is_y, at, i + 1))
+        : _axis_hits(outline, along_is_y, at, i + 1);
+
+function _max_below(xs, wall, i, best) =
+    i >= len(xs) ? best :
+    _max_below(xs, wall, i + 1, (xs[i] < wall - 0.0001 && xs[i] > best) ? xs[i] : best);
+
+function _min_above(xs, wall, i, best) =
+    i >= len(xs) ? best :
+    _min_above(xs, wall, i + 1, (xs[i] > wall + 0.0001 && xs[i] < best) ? xs[i] : best);
+
+function _side_far(outline, direction, along) =
+    let(
+        wall = _side_wall(outline, direction, along, 0),
+        xs = _axis_hits(outline, abs(direction) == 1, along, 0)
+    )
+    direction > 0 ? _max_below(xs, wall, 0, -100000) : _min_above(xs, wall, 0, 100000);
+'''.strip("\n")
+
+
 def profile_has_side_boss(feats: dict) -> bool:
     return any(boss.get("axis", "Z") != "Z" for boss in feats.get("bosses") or ())
+
+
+def profile_has_side_through_hole(feats: dict) -> bool:
+    """True when a side boss carries a hole that passes through the wall."""
+    return any(
+        boss.get("axis", "Z") != "Z" and "hole_d" in boss and "hole_depth" not in boss
+        for boss in feats.get("bosses") or ()
+    )
 
 
 def side_boss_solid(name: str, boss: dict, lang: str) -> str | list[str]:
@@ -1103,6 +1176,61 @@ def side_boss_solid(name: str, boss: dict, lang: str) -> str | list[str]:
     return [
         f"result = result.union(cq.Workplane().add(cq.Solid.makeCylinder("
         f"{name}_d / 2, {name}_h, cq.Vector({origin}), cq.Vector({direc}))))"
+    ]
+
+
+def side_boss_hole_cut(name: str, boss: dict, lang: str) -> str | list[str] | None:
+    """Cutter for a hole coaxial with a side boss.
+
+    The cylinder runs along +axis. A blind hole starts at the end face and
+    is ``boss_N_hole_depth`` long, plus 1 mm past that face. A through hole
+    runs from that face through the far side of the wall, 1 mm past each end.
+    OpenSCAD returns one solid string. None when the boss is solid.
+    """
+    if "hole_d" not in boss:
+        return None
+    along = "y" if boss["axis"] == "X" else "x"
+    wall = f"_side_wall(outline, {name}_dir, {name}_{along}, {name}_d / 2)"
+    if lang == "openscad":
+        free = f"({wall} + ({name}_dir > 0 ? 1 : -1) * {name}_h)"
+        if "hole_depth" in boss:
+            start = f"({free} - ({name}_dir > 0 ? {name}_hole_depth : 1))"
+            length = f"({name}_hole_depth + 1)"
+        else:
+            far = f"_side_far(outline, {name}_dir, {name}_{along})"
+            start = f"(({name}_dir > 0 ? {far} : {free}) - 1)"
+            length = f"(abs({free} - ({far})) + 2)"
+        if boss["axis"] == "X":
+            point = f"{start}, {name}_y, {name}_z"
+            rotate = "[0, 90, 0]"
+        else:
+            point = f"{name}_x, {start}, {name}_z"
+            rotate = "[-90, 0, 0]"
+        return (f"translate([{point}])\n"
+                f"  rotate({rotate})\n"
+                f"    cylinder(h={length}, d={name}_hole_d);")
+    free = f"({wall} + (1.0 if {name}_dir > 0 else -1.0) * {name}_h)"
+    if "hole_depth" in boss:
+        start = f"({free} - ({name}_hole_depth if {name}_dir > 0 else 1))"
+        length = f"({name}_hole_depth + 1)"
+    else:
+        far = f"_side_far(outline, {name}_dir, {name}_{along})"
+        start = f"(({far} if {name}_dir > 0 else {free}) - 1)"
+        length = f"(abs({free} - ({far})) + 2)"
+    if boss["axis"] == "X":
+        point = f"{start}, {name}_y, {name}_z"
+        direc = "1, 0, 0"
+    else:
+        point = f"{name}_x, {start}, {name}_z"
+        direc = "0, 1, 0"
+    if lang == "freecad":
+        return [
+            f"result = result.cut(Part.makeCylinder({name}_hole_d / 2, {length}, "
+            f"App.Vector({point}), App.Vector({direc})))"
+        ]
+    return [
+        f"result = result.cut(cq.Workplane().add(cq.Solid.makeCylinder("
+        f"{name}_hole_d / 2, {length}, cq.Vector({point}), cq.Vector({direc}))))"
     ]
 
 
@@ -1775,23 +1903,160 @@ def _refresh_cone_radii(segs, ax: int) -> None:
         seg.rb = _cone_radius_at(cone, seg.zb, ax)
 
 
-def _hole_along_side_boss(point, segs, bosses, gap: float) -> bool:
-    """True when ``segs`` is a smaller cylinder coaxial with a side boss."""
+def _side_hole_floors(mesh, walls, cylinders, previews, tol):
+    """Blind-hole floors on a side-boss axis. They are not outline walls.
+
+    The disk is the size of the hole. The boss end annulus is larger, so the
+    boss-end drop keeps it. A through hole has no floor.
+    """
+    if not previews:
+        return []
+    gap = _eps(tol, 0.35)
+    drop = []
+    seen = set()
+    for boss in previews:
+        axis = boss["axis"]
+        point = np.asarray(boss["point"], float)
+        holes = []
+        for region in cylinders:
+            surface = region.surface
+            if not isinstance(surface, Cylinder) or region.area < _min_area(mesh):
+                continue
+            if _principal_axis(surface.axis) != axis or _outward(mesh, region, surface):
+                continue
+            if _perp_dist(axis, point, np.asarray(surface.point, float)) > gap:
+                continue
+            if float(surface.radius) >= float(boss["radius"]) - gap:
+                continue
+            holes.append(region)
+        if not holes:
+            continue
+        radius = max(float(region.surface.radius) for region in holes)
+        center = np.mean(
+            [np.asarray(region.surface.point, float) for region in holes], axis=0)
+        for region in walls:
+            if id(region) in seen:
+                continue
+            if _disk_face(mesh, region, axis, center, radius, tol):
+                seen.add(id(region))
+                drop.append(region)
+    return drop
+
+
+def _side_boss_free(boss) -> tuple[float, float, float]:
+    """``(wall, free, sign)`` of a side boss along its axis.
+
+    ``sign`` is +1 when ``boss_N_dir`` is positive. The free end is the end
+    face, ``wall + sign * height``.
+    """
+    sign = 1.0 if int(boss["dir"]) > 0 else -1.0
+    wall = float(boss["x"] if boss["axis"] == "X" else boss["y"])
+    return wall, wall + sign * float(boss["h"]), sign
+
+
+def _side_boss_far(outline, cutouts, boss, gap) -> float | None:
+    """Far side of the material interval the boss wall closes.
+
+    ``None`` when that wall is not an end of one interval.
+    """
+    wall, _free, sign = _side_boss_free(boss)
+    if boss["axis"] == "X":
+        fixed, value = 1, float(boss["y"])
+    else:
+        fixed, value = 0, float(boss["x"])
+    for lo, hi in _material_intervals(outline, cutouts, fixed, value):
+        if sign > 0 and abs(float(hi) - wall) <= gap:
+            return float(lo)
+        if sign < 0 and abs(float(lo) - wall) <= gap:
+            return float(hi)
+    return None
+
+
+def _side_boss_for_hole(axis: int, point, segs, bosses, gap):
+    """The side boss this hole belongs to, or None when it misses every boss.
+
+    A hole that cuts a side boss without sharing its axis is refused.
+    """
     if not segs:
-        return False
-    radius = float(segs[0].ra)
+        return None
+    name = _AXIS_NAME[axis]
     point = np.asarray(point, float)
+    radius = max(float(seg.ra) for seg in segs)
+    za = min(float(seg.za) for seg in segs)
+    zb = max(float(seg.zb) for seg in segs)
+    coaxial = None
+    crossing = False
     for boss in bosses:
-        if boss.get("axis", "Z") == "Z":
+        if boss.get("axis", "Z") != name:
             continue
-        ax = 0 if boss["axis"] == "X" else 1
-        center = np.array([boss["x"], boss["y"], boss["z"]], float)
-        if _perp_dist(ax, center, point) > gap:
+        center = np.array([float(boss["x"]), float(boss["y"]), float(boss["z"])], float)
+        dist = _perp_dist(axis, center, point)
+        boss_r = float(boss["d"]) / 2.0
+        wall, free, _sign = _side_boss_free(boss)
+        lo, hi = min(wall, free), max(wall, free)
+        if zb < lo - gap or za > hi + gap:
             continue
-        if radius >= float(boss["d"]) / 2.0 - gap:
+        if dist <= gap:
+            if radius < boss_r - gap:
+                coaxial = boss
+            else:
+                raise Unsupported("a hole along a side boss is not supported yet")
             continue
-        return True
-    return False
+        if dist < boss_r + radius - gap:
+            crossing = True
+    if coaxial is not None:
+        return coaxial
+    if crossing:
+        raise Unsupported("a hole on a side boss is not coaxial")
+    return None
+
+
+def _retarget_hole_ends(mesh, regs, segs, axis: int, tol: float) -> None:
+    """Put the ends on the vertices piled there, not the single extreme.
+
+    Noise pushes one vertex past the cap. A blind floor is often absorbed
+    into the cylinder, so there is no plane to snap that extreme back, and
+    the two extremes make the depth long.
+    """
+    if len(segs) != 1 or getattr(segs[0], "kind", "cylinder") != "cylinder" or not regs:
+        return
+    verts = np.vstack([
+        mesh.vertices[np.unique(mesh.faces[region.faces])] for region in regs
+    ])
+    segs[0].za = _piled_along(verts, axis, -1, tol)
+    segs[0].zb = _piled_along(verts, axis, 1, tol)
+
+
+def _attach_side_boss_hole(boss, segs, outline, cutouts, gap) -> None:
+    """Record a plain hole that opens on the boss end face.
+
+    A through hole leaves through the far side of the wall and has no depth.
+    A blind hole stores ``hole_depth``, measured from the end face.
+    """
+    if "hole_d" in boss:
+        raise Unsupported("a hole along a side boss is not supported yet")
+    if len(segs) != 1 or getattr(segs[0], "kind", "cylinder") != "cylinder":
+        raise Unsupported("a hole along a side boss is not supported yet")
+    seg = segs[0]
+    _wall, free, sign = _side_boss_free(boss)
+    za, zb = float(seg.za), float(seg.zb)
+    if sign > 0:
+        opened, inner = zb, za
+    else:
+        opened, inner = za, zb
+    if abs(opened - free) > gap or abs(opened - inner) <= gap:
+        raise Unsupported("a hole along a side boss is not supported yet")
+    boss["hole_d"] = 2.0 * float(seg.ra)
+    far = _side_boss_far(outline, cutouts, boss, gap)
+    if far is not None and abs(inner - far) <= gap:
+        return
+    if far is None:
+        raise Unsupported("a hole along a side boss is not supported yet")
+    if sign > 0 and not (far + gap < inner <= opened + gap):
+        raise Unsupported("a hole along a side boss is not supported yet")
+    if sign < 0 and not (opened - gap <= inner < far - gap):
+        raise Unsupported("a hole along a side boss is not supported yet")
+    boss["hole_depth"] = abs(opened - inner)
 
 
 def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, cones=(),
@@ -1801,10 +2066,14 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
     A Z extrusion may also carry a countersunk through-hole along Z. A hole
     that continues through one boss is the same through-hole. On a top boss
     the cutter is longer by that height. On a bottom boss it also starts
-    lower by that height. A hole that meets a boss and stops short is refused.
-    A hole along a side boss stays refused. ``skip`` is the vertical corner
-    rounds already named as ``outline_fillet_r``. ``skip_side`` is the side-boss
-    cylinders already named. Any other partial cylinder stays refused.
+    lower by that height.     A hole that meets a boss and stops short is refused.
+    A round hole coaxial with a side boss, opening on the end face, is
+    ``boss_N_hole_d``. ``boss_N_hole_depth`` is the blind depth from that
+    face. A through hole has no depth: it leaves through the far side of the
+    wall. Anything else along that boss stays refused. ``skip`` is the
+    vertical corner rounds already named as ``outline_fillet_r``.
+    ``skip_side`` is the side-boss cylinders already named. Any other partial
+    cylinder stays refused.
     """
     U, V = _PROFILE_AXES[axis]
     skip_ids = set(skip)
@@ -1939,8 +2208,11 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
                 feat["through_boss_from"] = int(bosses[through - 1].get("from", 1))
             holes.append(_apply_step(feat, stepped))
             continue
-        if _hole_along_side_boss(pt, segs, bosses, gap):
-            raise Unsupported("a hole along a side boss is not supported yet")
+        host = _side_boss_for_hole(ax, pt, segs, bosses, _eps(tol, 0.35))
+        if host is not None:
+            _retarget_hole_ends(m, g["regs"], segs, ax, tol)
+            _attach_side_boss_hole(host, segs, outline, cutouts, _eps(tol, 0.35))
+            continue
         profile_axes = [i for i in range(3) if i != axis]
         fixed_world = profile_axes[0] if profile_axes[1] == ax else profile_axes[1]
         fixed_index = profile_axes.index(fixed_world)
@@ -2099,6 +2371,12 @@ def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
                 P.append((f"{n}_x", _nice(d["x"], tol), "position along the wall"))
             P.append((f"{n}_dir", float(d["dir"]),
                       "direction: 1 along +X, -1 along -X, 2 along +Y, -2 along -Y"))
+            if "hole_d" in d:
+                P.append((f"{n}_hole_d", _nice(d["hole_d"], tol),
+                          "diameter of the coaxial hole"))
+                if "hole_depth" in d:
+                    P.append((f"{n}_hole_depth", _nice(d["hole_depth"], tol),
+                              "depth from the end face"))
             continue
         bottom = d.get("from", 1) < 0
         face = "bottom face" if bottom else "top face"
@@ -2488,6 +2766,11 @@ def _along(m, regions, tol, axis: int) -> dict:
         side_previews, side_disks = _side_boss_plan(m, walls, cylinders, tol)
         if side_disks:
             drop_ids = {id(region) for region in side_disks}
+            walls = [region for region in walls if id(region) not in drop_ids]
+        # A blind floor on the boss axis is a disk. It is not a wall of the outline.
+        hole_floors = _side_hole_floors(m, walls, cylinders, side_previews, tol)
+        if hole_floors:
+            drop_ids = {id(region) for region in hole_floors}
             walls = [region for region in walls if id(region) not in drop_ids]
     if len(caps) < 2:
         raise _Reject("fewer than two end faces", 2)
