@@ -20,6 +20,8 @@ and the bar between them. A quarter-torus fillet on a vertical boss
 or hole (``boss_N_fillet``, ``hole_N_rim_r``, ``hole_N_bot_rim_r``,
 ``hole_N_floor_r``). Vertical corners of a Z extrusion that share one
 radius are ``makeFillet(outline_fillet_r, ...)`` on the edges parallel to Z.
+A drafted Z extrusion is a loft from the bottom outline to that outline
+offset inward by ``extrude_len * tan(extrude_draft)``.
 A part that is a few extrusions (their
 intersection, a union of partial-depth extrusions, or one minus cuts along
 the other axes, plus a counterbored hole or a planar clip) is the same
@@ -512,12 +514,60 @@ def _hole_lines(n: str, hole: dict, lo: str, hi: str) -> list[str]:
     return lines
 
 
+_DRAFT_FN = '''
+def _offset_outline(pts, dist):
+    """Inset a closed outline. Positive dist moves every edge inward."""
+    pts = [(float(p[0]), float(p[1])) for p in pts]
+    area = 0.0
+    for i, (x, y) in enumerate(pts):
+        x2, y2 = pts[(i + 1) % len(pts)]
+        area += x * y2 - x2 * y
+    if area < 0.0:
+        pts = list(reversed(pts))
+    out = []
+    n = len(pts)
+    for i in range(n):
+        ax, ay = pts[(i - 1) % n]
+        bx, by = pts[i]
+        cx, cy = pts[(i + 1) % n]
+        d1x, d1y = bx - ax, by - ay
+        d2x, d2y = cx - bx, cy - by
+        n1 = math.hypot(d1x, d1y)
+        n2 = math.hypot(d2x, d2y)
+        p1x = bx + dist * (-d1y / n1)
+        p1y = by + dist * (d1x / n1)
+        p2x = bx + dist * (-d2y / n2)
+        p2y = by + dist * (d2x / n2)
+        det = d1x * d2y - d1y * d2x
+        t = ((p2x - p1x) * d2y - (p2y - p1y) * d2x) / det
+        out.append((p1x + t * d1x, p1y + t * d1y))
+    return out
+
+
+def _drafted(pts, z0, height, angle):
+    """Loft the bottom outline to the outline offset by height * tan(angle)."""
+    dist = height * math.tan(math.radians(angle))
+    top = _offset_outline(pts, dist)
+
+    def _wire(loop, z):
+        vecs = [App.Vector(float(u), float(v), float(z)) for u, v in loop]
+        vecs.append(vecs[0])
+        return Part.Wire(Part.makePolygon(vecs))
+
+    return Part.makeLoft([_wire(pts, z0), _wire(top, z0 + height)], True, True)
+'''.strip("\n")
+
+
 def _render_profile(feats: dict, tol: float, source: str | None) -> str:
     pr = feats["profile"]
     numbers = profile_parameters(feats, tol)
     lists = profile_point_lists(feats)
     origin, length = "extrude_0", "extrude_len"
-    body = [f'result = _extrude(outline, "{pr["axis"]}", {origin}, {length})']
+    drafted = pr.get("draft") is not None and pr["axis"] == "Z"
+    if drafted:
+        body = ["result = _drafted(outline, extrude_0, extrude_len, extrude_draft)"]
+    else:
+        body = [f'result = _extrude(outline, "{pr["axis"]}", {origin}, {length})']
     if pr.get("fillet_r"):
         body.extend(_fillet_lines("outline_fillet_r"))
     for i in range(1, len(pr["cutouts"]) + 1):
@@ -570,8 +620,8 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
             height, start, length, r1, r2 = csk
             body.append(f"{n}_csk_h = {height}")
             body.append(f"result = result.cut({_cone(n, hole, r1, r2, start, length)})")
-    helpers = [_EXTRUDE_FN]
-    if profile_has_side_boss(feats):
+    helpers = [_DRAFT_FN if drafted else _EXTRUDE_FN]
+    if not drafted and profile_has_side_boss(feats):
         helpers.append(SIDE_WALL_PY)
     if profile_has_side_through_hole(feats):
         helpers.append(SIDE_FAR_PY)

@@ -1394,6 +1394,14 @@ _OUTLINE_KEPT = (
     "a hole meets a boss",
     "a hole that stops inside a boss",
     "a boss on an extruded outline is not supported yet",
+    "a boss on a drafted outline",
+    "a draft together with outline_fillet_r",
+    "a countersink or chamfer on a drafted outline",
+    "a polygonal opening in a drafted outline",
+    "a hole does not stay inside the drafted outline",
+    "side walls do not share one draft angle",
+    "the top outline is not one draft",
+    "extrude_draft collapses the top outline",
 )
 
 

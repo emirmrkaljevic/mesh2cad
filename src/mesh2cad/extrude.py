@@ -2,7 +2,8 @@
 
 A part qualifies when it is a prism along X, Y, or Z: two end caps, side
 walls parallel to that axis, optional polygonal through-openings in the
-outline, and optional round through-holes. A through-hole along the
+outline, and optional round through-holes. A Z extrusion may instead have
+every side wall drafted by one angle (``extrude_draft``). A through-hole along the
 extrusion may be counterbored. On a Z extrusion a vertical through-hole may
 also be countersunk, opening on the top or the bottom face (``hole_N_csk_d``,
 ``hole_N_csk_angle``), including a 45 degree mouth, which is a 90 degree
@@ -27,9 +28,12 @@ ending on a plane perpendicular to Z, adds ``boss_N_top_d`` (the free end).
 When every
 vertical corner of a Z extrusion, convex and concave, shares one radius, that
 radius is ``outline_fillet_r`` and ``outline`` stays the sharp polygon the
-walls meet at. The outline vertices and the extrusion length become named
-parameters. The box/pad vocabulary stays in charge for parts it already
-explains; this module is the fallback.
+walls meet at. A single Z extrusion whose side walls are all planes at one
+draft angle is ``extrude_draft`` (degrees, positive makes the top smaller).
+``outline`` stays the bottom polygon. The top is that polygon offset inward
+by ``extrude_len * tan(extrude_draft)``. The outline vertices and the
+extrusion length become named parameters. The box/pad vocabulary stays in
+charge for parts it already explains; this module is the fallback.
 """
 from __future__ import annotations
 
@@ -205,13 +209,264 @@ def _drop_collinear(pts, tol):
     return pts
 
 
-def _wall_line(pl: Plane, U, V):
+def _wall_line(pl: Plane, U, V, height=None):
+    """Profile line of a wall. ``height`` is the extrusion-axis coordinate.
+
+    A vertical wall has the same line at every height. A drafted wall moves
+    inward (or outward) as the height changes, so the line is taken at
+    ``height``.
+    """
     n = _unit(pl.normal)
     a, b = float(n @ U), float(n @ V)
     norm = math.hypot(a, b)
     if norm < 1e-8:
         return None
-    return (a / norm, b / norm, float(pl.d) / norm)
+    c = float(pl.d)
+    if height is not None:
+        axis = np.cross(U, V)
+        c -= float(height) * float(n @ axis)
+    return (a / norm, b / norm, c / norm)
+
+
+def _segments_cross(a, b, c, d) -> bool:
+    """True when the open segments ab and cd cross."""
+    abx, aby = b[0] - a[0], b[1] - a[1]
+    cdx, cdy = d[0] - c[0], d[1] - c[1]
+    den = abx * cdy - aby * cdx
+    if abs(den) < 1e-12:
+        return False
+    t = ((c[0] - a[0]) * cdy - (c[1] - a[1]) * cdx) / den
+    u = ((c[0] - a[0]) * aby - (c[1] - a[1]) * abx) / den
+    return 1e-8 < t < 1.0 - 1e-8 and 1e-8 < u < 1.0 - 1e-8
+
+
+def _self_intersects(pts) -> bool:
+    n = len(pts)
+    for i in range(n):
+        a, b = pts[i], pts[(i + 1) % n]
+        for j in range(i + 1, n):
+            if j == i or (j + 1) % n == i or (i + 1) % n == j:
+                continue
+            if _segments_cross(a, b, pts[j], pts[(j + 1) % n]):
+                return True
+    return False
+
+
+def offset_polygon(pts, dist: float):
+    """Offset a closed outline. Positive ``dist`` moves every edge inward.
+
+    The corners are the intersections of the neighbouring offset edges. None
+    when an edge flips or vanishes, the area collapses, or the result crosses
+    itself.
+    """
+    pts = [(float(p[0]), float(p[1])) for p in pts]
+    if len(pts) < 3:
+        return None
+    if _shoelace(pts) < 0.0:
+        pts = list(reversed(pts))
+    n = len(pts)
+    out = []
+    for i in range(n):
+        ax, ay = pts[(i - 1) % n]
+        bx, by = pts[i]
+        cx, cy = pts[(i + 1) % n]
+        d1x, d1y = bx - ax, by - ay
+        d2x, d2y = cx - bx, cy - by
+        n1 = math.hypot(d1x, d1y)
+        n2 = math.hypot(d2x, d2y)
+        if n1 < 1e-9 or n2 < 1e-9:
+            return None
+        p1x = bx + dist * (-d1y / n1)
+        p1y = by + dist * (d1x / n1)
+        p2x = bx + dist * (-d2y / n2)
+        p2y = by + dist * (d2x / n2)
+        det = d1x * d2y - d1y * d2x
+        if abs(det) < 1e-9:
+            if d1x * d2x + d1y * d2y <= 0.0:
+                return None
+            out.append((p1x, p1y))
+            continue
+        t = ((p2x - p1x) * d2y - (p2y - p1y) * d2x) / det
+        out.append((p1x + t * d1x, p1y + t * d1y))
+    for i in range(n):
+        ox = pts[(i + 1) % n][0] - pts[i][0]
+        oy = pts[(i + 1) % n][1] - pts[i][1]
+        nx = out[(i + 1) % n][0] - out[i][0]
+        ny = out[(i + 1) % n][1] - out[i][1]
+        if ox * nx + oy * ny <= 1e-8 or math.hypot(nx, ny) <= 1e-4:
+            return None
+    if _shoelace(out) <= 1e-4 or _self_intersects(out):
+        return None
+    return out
+
+
+def outline_is_convex(pts) -> bool:
+    """True when every corner of ``pts`` turns the same way."""
+    pts = [(float(p[0]), float(p[1])) for p in pts]
+    n = len(pts)
+    if n < 3:
+        return False
+    sign = 0
+    for i in range(n):
+        a, b, c = pts[(i - 1) % n], pts[i], pts[(i + 1) % n]
+        cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        if abs(cross) <= 1e-8:
+            continue
+        turn = 1 if cross > 0.0 else -1
+        if sign and turn != sign:
+            return False
+        sign = turn
+    return sign != 0
+
+
+def _point_in_triangle(p, a, b, c) -> bool:
+    def cross(u, v, w):
+        return (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+
+    return cross(a, b, p) > 1e-8 and cross(b, c, p) > 1e-8 and cross(c, a, p) > 1e-8
+
+
+def cap_triangles(pts):
+    """Ear-clip ``pts`` into CCW triangles, as index triples.
+
+    ``pts`` is the stored outline, counterclockwise. None when the polygon
+    is not simple enough to clip.
+    """
+    pts = [(float(p[0]), float(p[1])) for p in pts]
+    n0 = len(pts)
+    if n0 < 3 or _shoelace(pts) <= 1e-8:
+        return None
+    idx = list(range(n0))
+    tris = []
+    guard = 0
+    while len(idx) > 3 and guard < n0 * n0:
+        guard += 1
+        n = len(idx)
+        ear = None
+        for i in range(n):
+            i0, i1, i2 = idx[(i - 1) % n], idx[i], idx[(i + 1) % n]
+            a, b, c = pts[i0], pts[i1], pts[i2]
+            cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            if cross <= 1e-8:
+                continue
+            if any(
+                _point_in_triangle(pts[idx[j]], a, b, c)
+                for j in range(n)
+                if idx[j] not in (i0, i1, i2)
+            ):
+                continue
+            ear = i
+            break
+        if ear is None:
+            return None
+        n = len(idx)
+        tris.append((idx[(ear - 1) % n], idx[ear], idx[(ear + 1) % n]))
+        del idx[ear]
+    if len(idx) != 3:
+        return None
+    tris.append((idx[0], idx[1], idx[2]))
+    return tris
+
+
+def _plane_draft_angle(mesh, region) -> float | None:
+    """Draft of one side plane, degrees. Positive leans inward (top smaller)."""
+    n = _unit(region.surface.normal)
+    if len(region.faces):
+        mean = np.mean(mesh.face_normals[region.faces], axis=0)
+        if float(mean @ n) < 0.0:
+            n = -n
+    horiz = math.hypot(float(n[0]), float(n[1]))
+    if horiz < 1e-6:
+        return None
+    return math.degrees(math.atan2(float(n[2]), horiz))
+
+
+def _uniform_offset(bottom, top, tol: float) -> float | None:
+    """Signed inward distance if ``top`` is one offset of ``bottom``."""
+    n = len(bottom)
+    if n < 3 or n != len(top):
+        return None
+    best = None
+    for k in range(n):
+        rot = top[k:] + top[:k]
+        offsets = []
+        ok = True
+        for i in range(n):
+            p, q = bottom[i], bottom[(i + 1) % n]
+            r, s = rot[i], rot[(i + 1) % n]
+            dx, dy = q[0] - p[0], q[1] - p[1]
+            ex, ey = s[0] - r[0], s[1] - r[1]
+            ln = math.hypot(dx, dy)
+            ln2 = math.hypot(ex, ey)
+            if ln < 1e-8 or ln2 < 1e-8:
+                ok = False
+                break
+            cross = dx * ey - dy * ex
+            dot = dx * ex + dy * ey
+            if dot <= 0.0 or abs(cross) > math.sin(math.radians(6.0)) * ln * ln2:
+                ok = False
+                break
+            ix, iy = -dy / ln, dx / ln
+            samples = (r, s, (0.5 * (r[0] + s[0]), 0.5 * (r[1] + s[1])))
+            offsets.extend((sx - p[0]) * ix + (sy - p[1]) * iy for sx, sy in samples)
+        if not ok:
+            continue
+        spread = max(offsets) - min(offsets)
+        if best is None or spread < best[0]:
+            best = (spread, sum(offsets) / len(offsets))
+    if best is None or best[0] > max(8.0 * tol, 0.25):
+        return None
+    return best[1]
+
+
+def _draft_profile(m, low, high, wall_planes, U, V, tol, origin, length, regions):
+    """Bottom outline, hole loops, and the shared draft angle.
+
+    Every side plane has to carry the same angle, and the top polygon has to
+    be the bottom polygon offset by ``length * tan(angle)``.
+    """
+    angles = []
+    for region in regions:
+        ang = _plane_draft_angle(m, region)
+        if ang is None:
+            raise _Reject("side walls do not share one draft angle", 6)
+        angles.append(ang)
+    med = float(np.median(angles))
+    spread = max(abs(a - med) for a in angles)
+    if spread > max(3.0, 60.0 * tol) or abs(med) < 2.0:
+        raise _Reject("side walls do not share one draft angle", 6)
+    low_built = _polygons_from_cap(
+        m, _cap_faces(m, low, 2), wall_planes, U, V, tol, height=float(origin))
+    high_built = _polygons_from_cap(
+        m, _cap_faces(m, high, 2), wall_planes, U, V, tol, height=float(origin + length))
+    if (not low_built or not high_built or low_built[0][1] != "polygon"
+            or high_built[0][1] != "polygon"):
+        raise _Reject("the top outline is not one draft of the bottom outline", 6)
+    curves = []
+    for built in (low_built[1:], high_built[1:]):
+        for _area, kind, pts in built:
+            if kind == "polygon":
+                raise _Reject(
+                    "a polygonal opening in a drafted outline is not supported yet", 6)
+            curves.append(pts)
+    bottom = _ccw(_drop_collinear(low_built[0][2], tol))
+    top = _ccw(_drop_collinear(high_built[0][2], tol))
+    if len(bottom) < 3 or len(bottom) != len(top):
+        raise _Reject("the top outline is not one draft of the bottom outline", 6)
+    dist = _uniform_offset(bottom, top, tol)
+    if dist is None:
+        raise _Reject("the top outline is not one draft of the bottom outline", 6)
+    angle = math.degrees(math.atan2(dist, float(length)))
+    if abs(angle - med) > max(4.0, 80.0 * tol):
+        raise _Reject("side walls do not share one draft angle", 6)
+    # Plane intersections wander by about a tenth of a millimetre at 0.05 mm
+    # of noise. Snap a little wider than the fit tolerance so a corner that
+    # belongs on the millimetre grid is not left at 26.1.
+    outline = _nice_loop(bottom, max(float(tol), 0.15))
+    if cap_triangles(outline) is None or offset_polygon(
+            outline, float(length) * math.tan(math.radians(angle))) is None:
+        raise _Reject("the top outline is not one draft of the bottom outline", 6)
+    return outline, curves, float(angle)
 
 
 def _intersect(l1, l2):
@@ -249,7 +504,7 @@ def _merge_walls(planes, tol):
     return [g for g, _ in groups]
 
 
-def _loop_polygon(mesh, loop, walls, U, V, tol, round_corners=False):
+def _loop_polygon(mesh, loop, walls, U, V, tol, round_corners=False, height=None):
     """Corners of one boundary loop from the wall planes it runs along.
 
     Returns (points, "polygon") or (points2d, "curve") when the loop does not
@@ -263,7 +518,7 @@ def _loop_polygon(mesh, loop, walls, U, V, tol, round_corners=False):
     xy = _project(pts, U, V)
     lines = []
     for w in walls:
-        ln = _wall_line(w, U, V)
+        ln = _wall_line(w, U, V, height)
         if ln is not None:
             lines.append(ln)
     if not lines:
@@ -317,6 +572,37 @@ def _loop_polygon(mesh, loop, walls, U, V, tol, round_corners=False):
     if len(cleaned) >= 2 and cleaned[0][0] == cleaned[-1][0]:
         cleaned[0][1] = cleaned[-1][1] + cleaned[0][1]
         cleaned.pop()
+    # Noise can label a short stretch of one wall as a neighbour. When that
+    # stretch sits between two runs of the same wall, it is not a corner.
+    flicker = max(8.0 * tol, 2.0)
+    changed = True
+    while changed and len(cleaned) >= 3:
+        changed = False
+        nrun = len(cleaned)
+        for i in range(nrun):
+            prev = cleaned[(i - 1) % nrun]
+            nxt = cleaned[(i + 1) % nrun]
+            if prev[0] != nxt[0] or cleaned[i][0] == prev[0]:
+                continue
+            length = 0.0
+            for j in cleaned[i][1]:
+                length += float(np.linalg.norm(xy[(j + 1) % len(xy)] - xy[j]))
+            if length > flicker:
+                continue
+            prev[1].extend(cleaned[i][1])
+            del cleaned[i]
+            merged = []
+            for lab, idxs in cleaned:
+                if merged and merged[-1][0] == lab:
+                    merged[-1][1].extend(idxs)
+                else:
+                    merged.append([lab, idxs])
+            if len(merged) >= 2 and merged[0][0] == merged[-1][0]:
+                merged[0][1] = merged[-1][1] + merged[0][1]
+                merged.pop()
+            cleaned[:] = merged
+            changed = True
+            break
     if len(cleaned) < 3:
         return xy, "curve"
     corners = []
@@ -429,13 +715,13 @@ def _nice_loop(pts, tol):
     return _ccw([( _nice(p[0], tol), _nice(p[1], tol)) for p in pts])
 
 
-def _polygons_from_cap(mesh, face_ids, walls, U, V, tol, round_corners=False):
+def _polygons_from_cap(mesh, face_ids, walls, U, V, tol, round_corners=False, height=None):
     loops = _loops(mesh, face_ids)
     if not loops:
         return None
     built = []
     for loop in loops:
-        got = _loop_polygon(mesh, loop, walls, U, V, tol, round_corners)
+        got = _loop_polygon(mesh, loop, walls, U, V, tol, round_corners, height)
         if got is None:
             return None
         pts, kind = got
@@ -2539,6 +2825,9 @@ def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
         ("extrude_len", _nice(pr["length"], tol), f"length along {ax}"),
         ("extrude_0", _nice(pr["origin"], tol), f"start along {ax}"),
     ]
+    if pr.get("draft") is not None:
+        P.append(("extrude_draft", _nice(pr["draft"], 0.5),
+                  "draft angle; positive makes the top smaller"))
     if pr.get("fillet_r"):
         P.append(("outline_fillet_r", _nice(pr["fillet_r"], tol),
                   "radius of every vertical corner"))
@@ -2923,15 +3212,21 @@ def _along(m, regions, tol, axis: int) -> dict:
             caps.append(r)
         else:
             walls.append(r)
+    # A drafted Z extrusion has no vertical wall: every side plane leans by
+    # the same angle. Anything else with a tilted face keeps the old refusal.
+    draft_regions = None
     if tilted:
-        tilted.sort(key=lambda r: -r.area)
-        largest = tilted[0].area
-        raise _Reject(
-            f"{len(tilted)} face{'s' if len(tilted) != 1 else ''} "
-            f"{'are' if len(tilted) != 1 else 'is'} tilted "
-            f"(largest {largest:.0f} mm²)",
-            1,
-        )
+        if axis == 2 and not walls:
+            draft_regions = tilted
+        else:
+            tilted.sort(key=lambda r: -r.area)
+            largest = tilted[0].area
+            raise _Reject(
+                f"{len(tilted)} face{'s' if len(tilted) != 1 else ''} "
+                f"{'are' if len(tilted) != 1 else 'is'} tilted "
+                f"(largest {largest:.0f} mm²)",
+                1,
+            )
     boss_preview = []
     side_previews = []
     cone_preview = []
@@ -3034,55 +3329,69 @@ def _along(m, regions, tol, axis: int) -> dict:
         if side_previews and _vertices_on_side_bosses(above, side_previews, boss_gap):
             raise _Reject("a boss circle does not lie inside the side wall", 6)
         raise _Reject("the solid sticks out past the two end faces", 3)
-    wall_planes = _merge_walls([r.surface for r in walls], tol)
+    source = draft_regions if draft_regions is not None else walls
+    wall_planes = _merge_walls([r.surface for r in source], tol)
     if len(wall_planes) < 3:
         raise _Reject("not enough side walls to form an outline", 2)
     U, V = _PROFILE_AXES[axis]
-    # Vertical rounds are cylinder patches, not arcs stored in the outline.
-    # The walls still meet at the sharp corner. One shared radius on every
-    # corner of a Z extrusion becomes outline_fillet_r. Anything else keeps
-    # the old refusal.
-    fillets = _vertical_fillets(m, cylinders, tol, origin, length) if axis == 2 else []
-    modes = (True, False) if fillets else (False,)
-    chosen = None
-    fail = None
-    for round_corners in modes:
-        try:
-            outline, cutouts, curve_loops = _matched_outline(
-                m, low, high, axis, wall_planes, U, V, tol, round_corners, boss_preview)
-        except _Reject as exc:
-            fail = exc
-            outline = cutouts = curve_loops = None
-        radius, fillet_ids = (None, set())
-        if round_corners:
-            # Prefer the cap polygon. When its corners do not match the rounds
-            # (noise pulls a wall intersection), rebuild each corner from the
-            # fillet centre, which stays put.
-            if outline is not None:
-                radius, fillet_ids = _assign_outline_fillets(outline, fillets, tol)
-            if radius is None:
-                rebuilt = _rebuild_fillet_outline(
-                    m, low, high, axis, wall_planes, fillets, U, V, tol)
-                if rebuilt is not None:
-                    radius, fillet_ids = _assign_outline_fillets(rebuilt, fillets, tol)
-                    if radius is not None:
-                        if outline is None:
-                            outline, cutouts, curve_loops = rebuilt, [], []
-                        else:
-                            outline = rebuilt
-            if radius is None or outline is None:
+    draft_angle = None
+    if draft_regions is not None:
+        if boss_preview or side_previews:
+            raise _Reject("a boss on a drafted outline is not supported yet", 6)
+        if _vertical_fillets(m, cylinders, tol, origin, length):
+            raise _Reject(
+                "a draft together with outline_fillet_r is not supported yet", 6)
+        outline, curve_loops, draft_angle = _draft_profile(
+            m, low, high, wall_planes, U, V, tol, origin, length, draft_regions)
+        cutouts = []
+        fillet_radius = None
+        fillet_ids = set()
+    else:
+        # Vertical rounds are cylinder patches, not arcs stored in the outline.
+        # The walls still meet at the sharp corner. One shared radius on every
+        # corner of a Z extrusion becomes outline_fillet_r. Anything else keeps
+        # the old refusal.
+        fillets = _vertical_fillets(m, cylinders, tol, origin, length) if axis == 2 else []
+        modes = (True, False) if fillets else (False,)
+        chosen = None
+        fail = None
+        for round_corners in modes:
+            try:
+                outline, cutouts, curve_loops = _matched_outline(
+                    m, low, high, axis, wall_planes, U, V, tol, round_corners, boss_preview)
+            except _Reject as exc:
+                fail = exc
+                outline = cutouts = curve_loops = None
+            radius, fillet_ids = (None, set())
+            if round_corners:
+                # Prefer the cap polygon. When its corners do not match the rounds
+                # (noise pulls a wall intersection), rebuild each corner from the
+                # fillet centre, which stays put.
+                if outline is not None:
+                    radius, fillet_ids = _assign_outline_fillets(outline, fillets, tol)
+                if radius is None:
+                    rebuilt = _rebuild_fillet_outline(
+                        m, low, high, axis, wall_planes, fillets, U, V, tol)
+                    if rebuilt is not None:
+                        radius, fillet_ids = _assign_outline_fillets(rebuilt, fillets, tol)
+                        if radius is not None:
+                            if outline is None:
+                                outline, cutouts, curve_loops = rebuilt, [], []
+                            else:
+                                outline = rebuilt
+                if radius is None or outline is None:
+                    continue
+            elif outline is None:
                 continue
-        elif outline is None:
-            continue
-        chosen = (outline, cutouts, curve_loops, radius, fillet_ids)
-        break
-    if chosen is None:
-        if fillets and (fail is None or fail.rank < 6):
+            chosen = (outline, cutouts, curve_loops, radius, fillet_ids)
+            break
+        if chosen is None:
+            if fillets and (fail is None or fail.rank < 6):
+                raise _Reject("a rounded edge is not part of an editable outline", 6)
+            if fail is not None:
+                raise fail
             raise _Reject("a rounded edge is not part of an editable outline", 6)
-        if fail is not None:
-            raise fail
-        raise _Reject("a rounded edge is not part of an editable outline", 6)
-    outline, cutouts, curve_loops, fillet_radius, fillet_ids = chosen
+        outline, cutouts, curve_loops, fillet_radius, fillet_ids = chosen
     side_bosses = []
     if side_previews:
         try:
@@ -3115,8 +3424,9 @@ def _along(m, regions, tol, axis: int) -> dict:
             )
     # every significant wall should be an edge of the outline or a cutout
     tol_edge = _eps(tol, 0.25)
+    wall_height = float(origin) if draft_angle is not None else None
     for w in wall_planes:
-        ln = _wall_line(w, U, V)
+        ln = _wall_line(w, U, V, wall_height)
         if ln is None:
             continue
         a, b, c = ln
@@ -3154,7 +3464,7 @@ def _along(m, regions, tol, axis: int) -> dict:
         n = _unit(w.normal)
         d = float(w.d)
         verts = []
-        for r in walls:
+        for r in source:
             rn = _unit(r.surface.normal)
             rd = float(r.surface.d)
             dot = float(n @ rn)
@@ -3177,6 +3487,10 @@ def _along(m, regions, tol, axis: int) -> dict:
     # chamfer on a side hole still falls through to the combined-extrusion
     # script.
     hole_cones = []
+    if draft_angle is not None and any(
+            r.area >= _min_area(m) and id(r) not in used_cones for r in cone_regions):
+        raise _Reject(
+            "a countersink or chamfer on a drafted outline is not supported yet", 6)
     if cone_regions:
         if axis != 2:
             raise _Reject(
@@ -3201,6 +3515,22 @@ def _along(m, regions, tol, axis: int) -> dict:
             {id(region) for preview in side_previews for region in preview["regs"]})
     except Unsupported as e:
         raise _Reject(str(e), 6) from e
+    if draft_angle is not None:
+        dist = float(length) * math.tan(math.radians(float(draft_angle)))
+        if dist > 1e-6:
+            top = offset_polygon(outline, dist)
+            if top is None:
+                raise _Reject("extrude_draft collapses the top outline", 6)
+            slack = _eps(tol, 0.2)
+            for hole in holes:
+                if hole.get("axis") != "Z" or "x" not in hole or "y" not in hole:
+                    continue
+                rad = float(hole["d"]) / 2.0
+                for key in ("csk_d", "cbore_d"):
+                    if key in hole:
+                        rad = max(rad, float(hole[key]) / 2.0)
+                if not _circle_inside((hole["x"], hole["y"]), rad, top, [], slack):
+                    raise _Reject("a hole does not stay inside the drafted outline", 6)
     profile = {
         "axis": _AXIS_NAME[axis],
         "origin": float(origin),
@@ -3208,6 +3538,8 @@ def _along(m, regions, tol, axis: int) -> dict:
         "outline": outline,
         "cutouts": cutouts,
     }
+    if draft_angle is not None:
+        profile["draft"] = float(draft_angle)
     if fillet_radius is not None:
         profile["fillet_r"] = float(fillet_radius)
     return {
