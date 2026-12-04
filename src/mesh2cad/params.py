@@ -582,6 +582,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_scalar(name, value, param.kind, scalars)
     _check_features(scalars)
     _check_outline_fillet(script, scalars)
+    _check_extrude_draft(script, scalars)
     solids, mode = _solids(script, scalars)
     if solids:
         _check_holes(scalars, notes, solids, mode)
@@ -790,6 +791,53 @@ def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
                     f"{name}={format_number(rad * 2.0)} does not fit: it crosses "
                     f"a rounded corner of the outline"
                 )
+
+
+def _check_extrude_draft(script: Script, scalars: dict[str, float]) -> None:
+    """A draft that pinches the top shut, or that cuts a hole open, is refused."""
+    if "extrude_draft" not in scalars or "extrude_len" not in scalars or "base_x" in scalars:
+        return
+    param = script.get("outline")
+    if param is None or not isinstance(param.value, list) or len(param.value) < 3:
+        return
+    angle = float(scalars["extrude_draft"])
+    if abs(angle) >= 89.0:
+        raise GeometryError(
+            f"extrude_draft={format_number(angle)} is not a usable draft angle (degrees)"
+        )
+    from .extrude import _circle_inside, offset_polygon
+
+    length = float(scalars["extrude_len"])
+    dist = length * math.tan(math.radians(angle))
+    outline = param.value
+    top = offset_polygon(outline, dist)
+    if top is None:
+        raise GeometryError(
+            f"extrude_draft={format_number(angle)} collapses the top outline"
+        )
+    # Positive draft makes the top the smaller end. A Z hole has x and y.
+    limit = top if dist > 0.0 else outline
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"hole_(\d+)_d", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        if f"hole_{idx}_x" not in scalars or f"hole_{idx}_y" not in scalars:
+            continue
+        if f"hole_{idx}_z" in scalars:
+            continue
+        rad = float(value) / 2.0
+        owner = name
+        for wider in (f"hole_{idx}_cbore_d", f"hole_{idx}_csk_d"):
+            if wider in scalars and float(scalars[wider]) / 2.0 > rad:
+                rad = float(scalars[wider]) / 2.0
+                owner = wider
+        if not _circle_inside(
+                (scalars[f"hole_{idx}_x"], scalars[f"hole_{idx}_y"]), rad, limit, [], 0.05):
+            raise GeometryError(
+                f"{owner}={format_number(rad * 2.0)} does not fit: "
+                f"the hole leaves the drafted outline"
+            )
 
 
 def _check_outline_bosses(scalars, solids, mode: str) -> None:

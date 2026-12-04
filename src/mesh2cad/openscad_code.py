@@ -22,7 +22,9 @@ A quarter-torus fillet on a vertical boss or hole is a revolved
 square-minus-quarter-circle: ``boss_N_fillet`` added at the base of a boss,
 ``hole_N_rim_r`` and ``hole_N_bot_rim_r`` cut from a hole rim, and
 ``hole_N_floor_r`` added back where a blind floor meets the wall. A straight
-extrusion is ``linear_extrude`` of ``polygon(outline)``. Vertical corners of
+extrusion is ``linear_extrude`` of ``polygon(outline)``. A drafted Z extrusion
+is a polyhedron between that outline and the same outline offset inward by
+``extrude_len * tan(extrude_draft)``. Vertical corners of
 a Z extrusion that share one radius are ``offset`` around that sharp outline,
 sized by ``outline_fillet_r``.
 Several of those, cut, intersected, or stacked as partial-depth extrusions,
@@ -48,10 +50,10 @@ from pathlib import Path
 import trimesh
 
 from .extrude import (SIDE_FAR_SCAD, SIDE_WALL_SCAD, boss_base_z, boss_frustum_ends,
-                      outline_fillet_limit, profile_cbore_cutter, profile_csk_exprs,
-                      profile_cutter, profile_has_side_boss, profile_has_side_through_hole,
-                      profile_parameters, profile_point_lists, side_boss_hole_cut,
-                      side_boss_solid)
+                      cap_triangles, outline_fillet_limit, profile_cbore_cutter,
+                      profile_csk_exprs, profile_cutter, profile_has_side_boss,
+                      profile_has_side_through_hole, profile_parameters,
+                      profile_point_lists, side_boss_hole_cut, side_boss_solid)
 from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parameters,
                          bracket_profile_exprs, cbore_cut_span, chamfer_is_square,
                          deviation_problem, hole_cut_span, iter_bracket_holes,
@@ -614,9 +616,58 @@ def _profile_param_lines(feats: dict, tol: float) -> list[str]:
     return lines
 
 
+_DRAFT_FNS = """
+function _draft_len(v) = sqrt(v[0] * v[0] + v[1] * v[1]);
+function _draft_corner(pts, i, dist) =
+  let(
+    n = len(pts),
+    a = pts[(i + n - 1) % n],
+    b = pts[i],
+    c = pts[(i + 1) % n],
+    d1 = b - a,
+    d2 = c - b,
+    n1 = _draft_len(d1),
+    n2 = _draft_len(d2),
+    p1 = b + [-d1[1] / n1, d1[0] / n1] * dist,
+    p2 = b + [-d2[1] / n2, d2[0] / n2] * dist,
+    det = d1[0] * d2[1] - d1[1] * d2[0],
+    t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / det
+  ) p1 + d1 * t;
+function _offset_outline(pts, dist) = [for (i = [0:len(pts) - 1]) _draft_corner(pts, i, dist)];
+""".strip("\n")
+
+
+def _drafted_module(outline) -> str:
+    """Module that lofts the bottom outline to its inward offset."""
+    tris = cap_triangles(outline)
+    if not tris:
+        raise Unsupported("the outline cannot be triangulated")
+    cap = ", ".join(f"[{a}, {b}, {c}]" for a, b, c in tris)
+    return "\n".join([
+        "module _drafted_outline() {",
+        "  dist = extrude_len * tan(extrude_draft);",
+        "  top = _offset_outline(outline, dist);",
+        "  n = len(outline);",
+        "  bottom = [for (p = outline) [p[0], p[1], extrude_0]];",
+        "  upper = [for (p = top) [p[0], p[1], extrude_0 + extrude_len]];",
+        f"  cap = [{cap}];",
+        "  polyhedron(",
+        "    points = concat(bottom, upper),",
+        "    faces = concat(",
+        "      [for (t = cap) t],",
+        "      [for (t = cap) [n + t[0], n + t[2], n + t[1]]],",
+        "      [for (i = [0:n - 1]) [(i + 1) % n, i, n + i, n + ((i + 1) % n)]]",
+        "    ),",
+        "    convexity = 8",
+        "  );",
+        "}",
+    ])
+
+
 def _profile_model(feats: dict) -> list[str]:
     pr = feats["profile"]
     axis = pr["axis"]
+    drafted = pr.get("draft") is not None and axis == "Z"
     if pr.get("fillet_r") and axis == "Z":
         # Expand, then shrink with a round join, then the same the other way.
         # The first pair rounds concave corners. The second rounds convex ones.
@@ -638,7 +689,9 @@ def _profile_model(feats: dict) -> list[str]:
         profile_2d = "\n".join(cut_lines)
     else:
         profile_2d = outer
-    if axis == "Z":
+    if drafted:
+        placed = "_drafted_outline();"
+    elif axis == "Z":
         placed = "translate([0, 0, extrude_0])\n  linear_extrude(extrude_len)\n" + _indent(profile_2d, 2)
     elif axis == "Y":
         # outline is (x, z). rotate 90° about X turns +Y of the polygon into +Z
@@ -705,6 +758,10 @@ def _profile_model(feats: dict) -> list[str]:
             )
     solids = [placed, *bosses]
     lines = ["// --- model ---"]
+    if drafted:
+        lines.append(_DRAFT_FNS)
+        lines.append(_drafted_module(pr["outline"]))
+        lines.append("")
     if profile_has_side_boss(feats):
         lines.append(SIDE_WALL_SCAD)
         lines.append("")

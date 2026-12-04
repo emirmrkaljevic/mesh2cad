@@ -24,7 +24,9 @@ A quarter-torus fillet on a vertical boss
 or hole becomes ``boss_N_fillet``, ``hole_N_rim_r``, ``hole_N_bot_rim_r``, or
 ``hole_N_floor_r``, applied with ``Solid.fillet`` on that circular edge. A
 straight extrusion of a 2D outline is a
-``polyline`` extruded by ``extrude_len``. Vertical corners of a Z extrusion
+``polyline`` extruded by ``extrude_len``. A drafted Z extrusion passes
+``taper=extrude_draft`` when the outline is convex, and a ruled loft of the
+outline and its offset otherwise. Vertical corners of a Z extrusion
 that share one radius are ``edges("|Z").fillet(outline_fillet_r)`` on that
 sharp outline. A straight round boss on the top
 face of a Z extrusion is fused after that (``boss_N_d``, ``boss_N_h``,
@@ -46,8 +48,8 @@ import numpy as np
 import trimesh
 
 from .extrude import (SIDE_FAR_PY, SIDE_WALL_PY, boss_base_z, boss_frustum_ends,
-                      profile_cbore_cutter, profile_csk_exprs, profile_cutter,
-                      profile_has_side_boss, profile_has_side_through_hole,
+                      outline_is_convex, profile_cbore_cutter, profile_csk_exprs,
+                      profile_cutter, profile_has_side_boss, profile_has_side_through_hole,
                       profile_parameters, profile_point_lists, side_boss_hole_cut,
                       side_boss_solid)
 from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parameters,
@@ -108,6 +110,53 @@ def _profile_workplane(axis: str) -> str:
             " xDir=cq.Vector(0, 1, 0), normal=cq.Vector(1, 0, 0)))")
 
 
+_OFFSET_FN = '''
+def _offset_outline(pts, dist):
+    """Inset a closed outline. Positive dist moves every edge inward."""
+    pts = [(float(p[0]), float(p[1])) for p in pts]
+    area = 0.0
+    for i, (x, y) in enumerate(pts):
+        x2, y2 = pts[(i + 1) % len(pts)]
+        area += x * y2 - x2 * y
+    if area < 0.0:
+        pts = list(reversed(pts))
+    out = []
+    n = len(pts)
+    for i in range(n):
+        ax, ay = pts[(i - 1) % n]
+        bx, by = pts[i]
+        cx, cy = pts[(i + 1) % n]
+        d1x, d1y = bx - ax, by - ay
+        d2x, d2y = cx - bx, cy - by
+        n1 = math.hypot(d1x, d1y)
+        n2 = math.hypot(d2x, d2y)
+        p1x = bx + dist * (-d1y / n1)
+        p1y = by + dist * (d1x / n1)
+        p2x = bx + dist * (-d2y / n2)
+        p2y = by + dist * (d2x / n2)
+        det = d1x * d2y - d1y * d2x
+        t = ((p2x - p1x) * d2y - (p2y - p1y) * d2x) / det
+        out.append((p1x + t * d1x, p1y + t * d1y))
+    return out
+'''.strip("\n")
+
+
+def _draft_body(pr, wp: str) -> list[str]:
+    """CadQuery lines for one drafted Z extrusion. The bottom outline is unchanged."""
+    if float(pr["draft"]) > 0.0 and outline_is_convex(pr["outline"]):
+        return [f"result = ({wp}",
+                "          .polyline(outline).close().extrude(extrude_len, taper=extrude_draft))"]
+    return [
+        _OFFSET_FN,
+        "result = cq.Workplane(obj=cq.Solid.makeLoft([",
+        "    cq.Workplane(\"XY\", origin=(0, 0, extrude_0)).polyline(outline).close().wires().val(),",
+        "    cq.Workplane(\"XY\", origin=(0, 0, extrude_0 + extrude_len)).polyline(",
+        "        _offset_outline(outline, extrude_len * math.tan(math.radians(extrude_draft)))",
+        "    ).close().wires().val(),",
+        "], ruled=True))",
+    ]
+
+
 def _render_profile(feats: dict, tol: float, source: str | None) -> str:
     pr = feats["profile"]
     numbers = profile_parameters(feats, tol)
@@ -115,8 +164,11 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
     names = [n for n, _, _ in numbers] + [n for n, _, _ in lists]
     width = max(len(n) for n in names)
     wp = _profile_workplane(pr["axis"])
-    body = [f"result = ({wp}",
-            "          .polyline(outline).close().extrude(extrude_len))"]
+    if pr.get("draft") is not None and pr["axis"] == "Z":
+        body = _draft_body(pr, wp)
+    else:
+        body = [f"result = ({wp}",
+                "          .polyline(outline).close().extrude(extrude_len))"]
     if pr.get("fillet_r"):
         # The sharp outline is filleted before cutouts, so a polygonal opening
         # keeps square corners and only the outline's vertical edges round.
