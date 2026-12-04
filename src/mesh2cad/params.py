@@ -836,10 +836,16 @@ def _check_side_bosses(scalars, solid) -> None:
         if hole_name in scalars and f"boss_{idx}_d" in scalars:
             hole_d = float(scalars[hole_name])
             boss_d = float(scalars[f"boss_{idx}_d"])
-            if hole_d >= boss_d - 1e-9:
+            limit = boss_d
+            limit_name = f"boss_{idx}_d"
+            top_name = f"boss_{idx}_top_d"
+            if top_name in scalars and float(scalars[top_name]) < limit:
+                limit = float(scalars[top_name])
+                limit_name = top_name
+            if hole_d >= limit - 1e-9:
                 raise GeometryError(
                     f"{hole_name}={format_number(hole_d)} must be smaller than "
-                    f"boss_{idx}_d ({format_number(boss_d)})"
+                    f"{limit_name} ({format_number(limit)})"
                 )
         along_name = f"boss_{idx}_y" if abs(code) == 1 else f"boss_{idx}_x"
         other_name = f"boss_{idx}_x" if abs(code) == 1 else f"boss_{idx}_y"
@@ -859,6 +865,17 @@ def _check_side_bosses(scalars, solid) -> None:
             outline, code, along, radius, z, z0, length, fillet, slack=0.05,
         )
         if reason is None:
+            top_name = f"boss_{idx}_top_d"
+            if top_name in scalars:
+                top = float(scalars[top_name])
+                _top_edge, top_reason = side_wall_match(
+                    outline, code, along, top / 2.0, z, z0, length, fillet, slack=0.05,
+                )
+                if top_reason is not None:
+                    raise GeometryError(
+                        f"{top_name}={format_number(top)} does not fit: "
+                        f"the boss circle leaves the side wall"
+                    )
             continue
         if reason == "z":
             raise GeometryError(

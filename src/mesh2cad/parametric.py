@@ -1388,6 +1388,7 @@ _OUTLINE_KEPT = (
     "a boss circle does not lie inside the side wall",
     "a hole along a side boss",
     "a hole on a side boss",
+    "a hole on a tapered side boss",
     "a boss does not start on the top face of the extruded outline",
     "a tapered boss on an extruded outline",
     "a hole meets a boss",
@@ -1433,6 +1434,52 @@ def _flatten_planar_spheres(m, regions, tol):
         if best is None:
             continue
         _frac, axis, level = best
+        sign = 1.0 if float(np.median(m.face_normals[r.faces][:, axis])) >= 0.0 else -1.0
+        normal = np.zeros(3)
+        normal[axis] = sign
+        r.surface = Plane(normal, sign * level)
+
+
+def _flatten_planar_cylinders(m, regions, tol):
+    """Read a huge cylinder as a plane when the patch is an axis-aligned face.
+
+    Noise on a flat wall can beat the plane fit and come back as a cylinder
+    whose radius is many times the patch. A real hole, boss, or fillet does
+    not put its vertices on one axis-aligned plane, so it is left alone.
+    """
+    band = max(6.0 * tol, 0.25)
+    res_lim = max(4.0 * tol, 0.15)
+    for r in regions:
+        cyl = r.surface
+        if not isinstance(cyl, Cylinder) or r.area <= 0 or len(r.faces) == 0:
+            continue
+        verts = m.vertices[np.unique(m.faces[r.faces])]
+        if len(verts) < 12:
+            continue
+        extent = float(np.linalg.norm(verts.max(axis=0) - verts.min(axis=0)))
+        if extent < 1e-6 or float(cyl.radius) < max(8.0 * extent, 30.0):
+            continue
+        best = None
+        for axis in range(3):
+            coord = verts[:, axis]
+            med = float(np.median(coord))
+            mask = np.abs(coord - med) <= band
+            if float(mask.mean()) < 0.85:
+                continue
+            inl = verts[mask]
+            level = float(np.median(inl[:, axis]))
+            if float(np.percentile(np.abs(inl[:, axis] - level), 95)) > res_lim:
+                continue
+            span = max(float(inl[:, i].max() - inl[:, i].min())
+                       for i in range(3) if i != axis)
+            if span < max(8.0 * tol, 1.0):
+                continue
+            err = float(np.percentile(np.abs(inl[:, axis] - level), 95))
+            if best is None or err < best[0]:
+                best = (err, axis, level)
+        if best is None:
+            continue
+        _err, axis, level = best
         sign = 1.0 if float(np.median(m.face_normals[r.faces][:, axis])) >= 0.0 else -1.0
         normal = np.zeros(3)
         normal[axis] = sign
@@ -1926,6 +1973,7 @@ def recognize(m: trimesh.Trimesh, regions, tol: float) -> dict:
     if bracket is not None:
         return bracket
     _flatten_planar_spheres(m, regions, tol)
+    _flatten_planar_cylinders(m, regions, tol)
 
     box_err = None
     feats = None

@@ -29,9 +29,9 @@ that share one radius are ``edges("|Z").fillet(outline_fillet_r)`` on that
 sharp outline. A straight round boss on the top
 face of a Z extrusion is fused after that (``boss_N_d``, ``boss_N_h``,
 ``boss_N_x``, ``boss_N_y``). The same boss on the bottom face points along
--Z and adds ``boss_N_side`` (-1; 1 moves it to the top face). A straight
-round boss on a flat side wall adds ``boss_N_z``, the in-wall coordinate,
-and ``boss_N_dir``. A round hole coaxial with that boss is ``boss_N_hole_d``,
+-Z and adds ``boss_N_side`` (-1; 1 moves it to the top face). A round boss on a flat side wall adds ``boss_N_z``, the in-wall coordinate,
+and ``boss_N_dir``. A cone frustum there adds ``boss_N_top_d``, the free-end
+diameter. A round hole coaxial with that boss is ``boss_N_hole_d``,
 and ``boss_N_hole_depth`` when the hole is blind from the end face. A cone frustum
 on either face adds ``boss_N_top_d``. A part that is a few of those
 extrusions (their intersection, a union of partial-depth extrusions, or one

@@ -9,14 +9,17 @@ also be countersunk, opening on the top or the bottom face (``hole_N_csk_d``,
 countersink. A Z extrusion may also carry round bosses on its top face
 (``boss_N_d``, ``boss_N_h``, ``boss_N_x``, ``boss_N_y``) or on its bottom
 face. A bottom boss points along -Z. ``boss_N_side`` is -1 for that boss and
-1 moves it onto the top face. A straight round boss on a flat vertical side
+1 moves it onto the top face. A round boss on a flat vertical side
 wall, with its axis along X or Y and the circle inside that wall, uses
 ``boss_N_d``, ``boss_N_h``, ``boss_N_z``, the in-wall coordinate
 (``boss_N_y`` on an X wall, ``boss_N_x`` on a Y wall), and ``boss_N_dir``
-(1 along +X, -1 along -X, 2 along +Y, -2 along -Y). A round hole coaxial
+(1 along +X, -1 along -X, 2 along +Y, -2 along -Y). A cone frustum on that
+wall, base on the wall and flat free end, adds ``boss_N_top_d`` (the free
+end). ``boss_N_d`` stays the diameter at the wall. A round hole coaxial
 with that boss, opening on the end face, is ``boss_N_hole_d``. A blind hole
 adds ``boss_N_hole_depth``, measured from that face. A through hole has no
-depth: it passes through the boss and the wall. A cone frustum whose
+depth: it passes through the boss and the wall. The hole has to stay inside
+the smaller end. A cone frustum whose
 axis is Z, standing on the top face or hanging from the bottom face, and
 ending on a plane perpendicular to Z, adds ``boss_N_top_d`` (the free end).
 ``boss_N_d`` stays the diameter at the face. A straight boss does not grow
@@ -79,6 +82,22 @@ def _attitude(normal, axis: int, ang_deg: float) -> str:
 def _plane_coord(pl: Plane, axis: int) -> float:
     n = _unit(pl.normal)
     return float(pl.d / n[axis])
+
+
+def _plane_value_at(pl: Plane, axis: int, point) -> float:
+    """Axis coordinate of ``pl`` at ``point``'s other coordinates.
+
+    ``_plane_coord`` is where the plane meets the axis through the origin.
+    A small end disk whose normal is a few degrees off meets that line away
+    from the disk, and the boss then comes out short. The value at the boss
+    axis is the end that was fitted.
+    """
+    n = _unit(pl.normal)
+    comp = float(n[axis])
+    if abs(comp) < 1e-9:
+        return float("nan")
+    point = np.asarray(point, float)
+    return (float(pl.d) - float(n @ point) + comp * float(point[axis])) / comp
 
 
 def _eps(tol: float, floor: float = 0.15) -> float:
@@ -774,7 +793,8 @@ def _planes_at(walls, mesh, axis: int, coord: float, point, radius: float, tol: 
             continue
         if _attitude(surface.normal, axis, 8.0) != "cap":
             continue
-        if abs(_plane_coord(surface, axis) - float(coord)) > gap:
+        here = _plane_value_at(surface, axis, point)
+        if not math.isfinite(here) or abs(here - float(coord)) > gap:
             continue
         if _disk_face(mesh, region, axis, point, radius, tol):
             disks.append(region)
@@ -889,6 +909,25 @@ def side_wall_match(outline, direction: int, along: float, radius: float,
     return None, "many"
 
 
+def _side_boss_radius_at(boss, t: float) -> float:
+    """Radius of a side boss at axial coordinate ``t``.
+
+    A straight boss is one radius. A frustum interpolates from the wall to
+    the free end. Past either end the radius stays at that end.
+    """
+    wall_r = float(boss.get("radius_wall", boss["radius"]))
+    free_r = float(boss.get("radius_free", wall_r))
+    span = float(boss["free_t"]) - float(boss["wall_t"])
+    if abs(span) < 1e-9:
+        return max(wall_r, free_r)
+    frac = (float(t) - float(boss["wall_t"])) / span
+    if frac < 0.0:
+        frac = 0.0
+    elif frac > 1.0:
+        frac = 1.0
+    return wall_r + (free_r - wall_r) * frac
+
+
 def _vertices_on_side_bosses(verts, previews, gap: float) -> bool:
     """True when every vertex lies on one of the side-boss cylinders."""
     if len(verts) == 0:
@@ -904,7 +943,7 @@ def _vertices_on_side_bosses(verts, previews, gap: float) -> bool:
                 continue
             rel = np.asarray(point, float) - boss["point"]
             rel[axis] = 0.0
-            if float(np.linalg.norm(rel)) <= boss["radius"] + gap:
+            if float(np.linalg.norm(rel)) <= _side_boss_radius_at(boss, float(point[axis])) + gap:
                 covered = True
                 break
         if not covered:
@@ -950,7 +989,9 @@ def _side_boss_plan(mesh, walls, cylinders, tol):
         else:
             raise _Reject("a boss on a side face of an extruded outline is not supported yet", 6)
         if disks:
-            free_t = float(np.median([_plane_coord(region.surface, axis) for region in disks]))
+            free_t = float(np.median([
+                _plane_value_at(region.surface, axis, point) for region in disks
+            ]))
         if abs(free_t - wall_t) <= gap:
             raise _Reject("a boss on a side face of an extruded outline is not supported yet", 6)
         along_axis = 1 if axis == 0 else 0
@@ -970,6 +1011,107 @@ def _side_boss_plan(mesh, walls, cylinders, tol):
     return previews, drop
 
 
+def _side_cone_boss_plan(mesh, walls, regions, tol):
+    """Outward X or Y frustums, and the free-end disks to drop from the walls.
+
+    A full-turn outward cone along X or Y is a side boss when one end sits on
+    a broad wall and the other end is a flat disk (or the vertices piled
+    there). Both radii stay positive, so the free end is a face and not the
+    apex. A 45 degree cone that is not that boss is left for the chamfer
+    path. Anything else raises :class:`_Reject`. No such cone returns empty.
+    """
+    groups = []
+    for axis in (0, 1):
+        for group in _outward_cone_groups(mesh, regions, tol, axis):
+            group["axis"] = axis
+            groups.append(group)
+    if not groups:
+        return [], [], set()
+    previews = []
+    drop = []
+    used = set()
+    gap = _eps(tol, 0.35)
+    forty_five = math.radians(3.0)
+    for group in groups:
+        cone = group["cone"]
+        axis = group["axis"]
+        faces = np.concatenate([region.faces for region in group["regs"]])
+        near_45 = abs(float(cone.half_angle) - math.pi / 4.0) <= forty_five
+        if not _cone_full_turn(mesh, cone, faces):
+            if near_45:
+                continue
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        verts = np.vstack([
+            mesh.vertices[np.unique(mesh.faces[region.faces])] for region in group["regs"]
+        ])
+        t_lo = _piled_along(verts, axis, -1, tol)
+        t_hi = _piled_along(verts, axis, 1, tol)
+        if t_hi - t_lo <= gap:
+            if near_45:
+                continue
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        r_lo = _cone_radius_at(cone, t_lo, axis)
+        r_hi = _cone_radius_at(cone, t_hi, axis)
+        if not (math.isfinite(r_lo) and math.isfinite(r_hi) and r_lo > gap and r_hi > gap):
+            if near_45:
+                continue
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        center_lo = _cone_point_at(cone, t_lo, axis)
+        center_hi = _cone_point_at(cone, t_hi, axis)
+        if center_lo is None or center_hi is None:
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        if _perp_dist(axis, center_lo, center_hi) > gap:
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        lo_disks, lo_broad = _planes_at(walls, mesh, axis, t_lo, center_lo, r_lo, tol)
+        hi_disks, hi_broad = _planes_at(walls, mesh, axis, t_hi, center_hi, r_hi, tol)
+        if lo_broad and not hi_broad:
+            wall_t, free_t, sign, disks = t_lo, t_hi, 1, hi_disks
+            r_wall, r_free = r_lo, r_hi
+        elif hi_broad and not lo_broad:
+            wall_t, free_t, sign, disks = t_hi, t_lo, -1, lo_disks
+            r_wall, r_free = r_hi, r_lo
+        elif near_45:
+            continue
+        else:
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        if disks:
+            at = center_hi if sign > 0 else center_lo
+            free_t = float(np.median([
+                _plane_value_at(region.surface, axis, at) for region in disks
+            ]))
+            r_free = _cone_radius_at(cone, free_t, axis)
+        if not (math.isfinite(r_wall) and math.isfinite(r_free) and r_wall > gap and r_free > gap):
+            if near_45:
+                continue
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        if abs(free_t - wall_t) <= gap:
+            if near_45:
+                continue
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        center = _cone_point_at(cone, wall_t, axis)
+        if center is None:
+            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+        along_axis = 1 if axis == 0 else 0
+        previews.append({
+            "axis": axis,
+            "sign": sign,
+            "point": np.asarray(center, float),
+            "radius": max(float(r_wall), float(r_free)),
+            "radius_wall": float(r_wall),
+            "radius_free": float(r_free),
+            "wall_t": float(wall_t),
+            "free_t": float(free_t),
+            "height": abs(float(free_t) - float(wall_t)),
+            "z": float(center[2]),
+            "along": float(center[along_axis]),
+            "regs": list(group["regs"]),
+            "cone": cone,
+        })
+        drop.extend(disks)
+        used.update(id(region) for region in group["regs"])
+    return previews, drop, used
+
+
 def _confirm_side_bosses(previews, outline, origin, length, tol, fillet_r):
     """Boss dicts for side previews whose circle lies on one flat wall."""
     if not previews:
@@ -979,14 +1121,23 @@ def _confirm_side_bosses(previews, outline, origin, length, tol, fillet_r):
     bosses = []
     for boss in previews:
         direction = _side_dir_code(boss["axis"], boss["sign"])
+        radius = float(boss.get("radius_wall", boss["radius"]))
         edge, reason = side_wall_match(
-            outline, direction, boss["along"], boss["radius"], boss["z"],
+            outline, direction, boss["along"], radius, boss["z"],
             origin, length, fillet, slack, boss["wall_t"], slack,
         )
         if reason == "z" or reason == "span":
             raise Unsupported("a boss circle does not lie inside the side wall")
         if edge is None:
             raise Unsupported("a boss on a side face of an extruded outline is not supported yet")
+        free_r = float(boss.get("radius_free", radius))
+        if free_r > radius + 1e-9:
+            _free_edge, free_reason = side_wall_match(
+                outline, direction, boss["along"], free_r, boss["z"],
+                origin, length, fillet, slack, boss["wall_t"], slack,
+            )
+            if free_reason == "z" or free_reason == "span" or _free_edge is None:
+                raise Unsupported("a boss circle does not lie inside the side wall")
         height = abs(float(boss["free_t"]) - float(edge["coord"]))
         if height <= slack:
             raise Unsupported("a boss on a side face of an extruded outline is not supported yet")
@@ -996,15 +1147,30 @@ def _confirm_side_bosses(previews, outline, origin, length, tol, fillet_r):
         else:
             x, y = float(boss["along"]), float(edge["coord"])
             axis_name = "Y"
-        bosses.append({
-            "d": 2.0 * float(boss["radius"]),
+        cone = boss.get("cone")
+        if cone is not None:
+            r_face = _cone_radius_at(cone, float(edge["coord"]), boss["axis"])
+            r_end = _cone_radius_at(cone, float(boss["free_t"]), boss["axis"])
+            if not (math.isfinite(r_face) and math.isfinite(r_end)
+                    and r_face > slack and r_end > slack):
+                raise Unsupported("a tapered boss on an extruded outline is not supported yet")
+            face_d = 2.0 * float(r_face)
+            end_d = 2.0 * float(r_end)
+        else:
+            face_d = 2.0 * float(boss["radius"])
+            end_d = face_d
+        item = {
+            "d": face_d,
             "h": float(height),
             "axis": axis_name,
             "dir": int(direction),
             "z": float(boss["z"]),
             "x": x,
             "y": y,
-        })
+        }
+        if cone is not None and real_taper(face_d, end_d, tol):
+            item["top_d"] = end_d
+        bosses.append(item)
     bosses.sort(key=lambda item: (item["x"], item["y"], item["z"], item["d"]))
     return bosses
 
@@ -1142,9 +1308,14 @@ def profile_has_side_through_hole(feats: dict) -> bool:
 
 
 def side_boss_solid(name: str, boss: dict, lang: str) -> str | list[str]:
-    """Code that fuses one side boss. OpenSCAD returns one solid string."""
+    """Code that fuses one side boss. OpenSCAD returns one solid string.
+
+    A frustum uses ``boss_N_d`` at the wall and ``boss_N_top_d`` at the free
+    end. The solid grows outward along ``boss_N_dir``, the same as a cylinder.
+    """
     along = "y" if boss["axis"] == "X" else "x"
     wall = f"_side_wall(outline, {name}_dir, {name}_{along}, {name}_d / 2)"
+    tapered = "top_d" in boss
     if lang == "openscad":
         if boss["axis"] == "X":
             point = f"[{wall}, {name}_y, {name}_z]"
@@ -1152,27 +1323,35 @@ def side_boss_solid(name: str, boss: dict, lang: str) -> str | list[str]:
         else:
             point = f"[{name}_x, {wall}, {name}_z]"
             rotate = f"({name}_dir > 0 ? [-90, 0, 0] : [90, 0, 0])"
+        if tapered:
+            shape = f"cylinder(h={name}_h, d1={name}_d, d2={name}_top_d);"
+        else:
+            shape = f"cylinder(h={name}_h, d={name}_d);"
         return (f"translate({point})\n"
                 f"  rotate({rotate})\n"
-                f"    cylinder(h={name}_h, d={name}_d);")
+                f"    {shape}")
     sign = f"(1.0 if {name}_dir > 0 else -1.0)"
-    if lang == "freecad":
-        if boss["axis"] == "X":
-            origin = f"{wall}, {name}_y, {name}_z"
-            direc = f"{sign}, 0, 0"
-        else:
-            origin = f"{name}_x, {wall}, {name}_z"
-            direc = f"0, {sign}, 0"
-        return [
-            f"result = result.fuse(Part.makeCylinder({name}_d / 2, {name}_h, "
-            f"App.Vector({origin}), App.Vector({direc})))"
-        ]
     if boss["axis"] == "X":
         origin = f"{wall}, {name}_y, {name}_z"
         direc = f"{sign}, 0, 0"
     else:
         origin = f"{name}_x, {wall}, {name}_z"
         direc = f"0, {sign}, 0"
+    if lang == "freecad":
+        if tapered:
+            return [
+                f"result = result.fuse(Part.makeCone({name}_d / 2, {name}_top_d / 2, {name}_h, "
+                f"App.Vector({origin}), App.Vector({direc})))"
+            ]
+        return [
+            f"result = result.fuse(Part.makeCylinder({name}_d / 2, {name}_h, "
+            f"App.Vector({origin}), App.Vector({direc})))"
+        ]
+    if tapered:
+        return [
+            f"result = result.union(cq.Workplane().add(cq.Solid.makeCone("
+            f"{name}_d / 2, {name}_top_d / 2, {name}_h, cq.Vector({origin}), cq.Vector({direc}))))"
+        ]
     return [
         f"result = result.union(cq.Workplane().add(cq.Solid.makeCylinder("
         f"{name}_d / 2, {name}_h, cq.Vector({origin}), cq.Vector({direc}))))"
@@ -1400,8 +1579,8 @@ def _cone_full_turn(mesh, cone, faces) -> bool:
     return span is None or span >= np.radians(250.0)
 
 
-def _outward_cone_groups(mesh, regions, tol):
-    """Coaxial outward cones along Z, one group per boss wall."""
+def _outward_cone_groups(mesh, regions, tol, axis: int = 2):
+    """Coaxial outward cones along ``axis``, one group per boss wall."""
     groups = []
     gtol = _eps(tol, 0.35)
     angle_tol = math.radians(2.0)
@@ -1409,13 +1588,13 @@ def _outward_cone_groups(mesh, regions, tol):
         cone = region.surface
         if not isinstance(cone, Cone) or region.area < _min_area(mesh):
             continue
-        if _principal_axis(cone.axis) != 2 or not _cone_outward(mesh, region, cone):
+        if _principal_axis(cone.axis) != axis or not _cone_outward(mesh, region, cone):
             continue
         apex = np.asarray(cone.apex, float)
         half = float(cone.half_angle)
         for group in groups:
             if (abs(group["half"] - half) <= angle_tol
-                    and _perp_dist(2, group["apex"], apex) <= gtol):
+                    and _perp_dist(axis, group["apex"], apex) <= gtol):
                 group["regs"].append(region)
                 if region.area > group["area"]:
                     group["cone"] = cone
@@ -1992,13 +2171,19 @@ def _side_boss_for_hole(axis: int, point, segs, bosses, gap):
         center = np.array([float(boss["x"]), float(boss["y"]), float(boss["z"])], float)
         dist = _perp_dist(axis, center, point)
         boss_r = float(boss["d"]) / 2.0
+        small = boss_r
+        if "top_d" in boss:
+            small = min(boss_r, float(boss["top_d"]) / 2.0)
         wall, free, _sign = _side_boss_free(boss)
         lo, hi = min(wall, free), max(wall, free)
         if zb < lo - gap or za > hi + gap:
             continue
         if dist <= gap:
-            if radius < boss_r - gap:
+            if radius < small - gap:
                 coaxial = boss
+            elif "top_d" in boss and radius + gap < max(boss_r, float(boss["top_d"]) / 2.0):
+                raise Unsupported(
+                    "a hole on a tapered side boss is wider than the smaller end")
             else:
                 raise Unsupported("a hole along a side boss is not supported yet")
             continue
@@ -2371,6 +2556,8 @@ def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
                 P.append((f"{n}_x", _nice(d["x"], tol), "position along the wall"))
             P.append((f"{n}_dir", float(d["dir"]),
                       "direction: 1 along +X, -1 along -X, 2 along +Y, -2 along -Y"))
+            if "top_d" in d:
+                P.append((f"{n}_top_d", _nice(d["top_d"], tol), "free-end diameter"))
             if "hole_d" in d:
                 P.append((f"{n}_hole_d", _nice(d["hole_d"], tol),
                           "diameter of the coaxial hole"))
@@ -2762,8 +2949,13 @@ def _along(m, regions, tol, axis: int) -> dict:
             drop_ids = {id(cap) for cap in drop_caps}
             caps = [cap for cap in caps if id(cap) not in drop_ids]
         # A side boss ends on a disk whose normal is horizontal, so it would
-        # otherwise be read as an extra wall of the outline.
+        # otherwise be read as an extra wall of the outline. A frustum on
+        # that wall is the same boss with boss_N_top_d.
         side_previews, side_disks = _side_boss_plan(m, walls, cylinders, tol)
+        cone_side, cone_disks, used_side_cones = _side_cone_boss_plan(m, walls, regions, tol)
+        used_cones.update(used_side_cones)
+        side_previews = list(side_previews) + list(cone_side)
+        side_disks = list(side_disks) + list(cone_disks)
         if side_disks:
             drop_ids = {id(region) for region in side_disks}
             walls = [region for region in walls if id(region) not in drop_ids]
@@ -2978,11 +3170,12 @@ def _along(m, regions, tol, axis: int) -> dict:
                 "a side face does not run the whole length, so the outline is not constant",
                 4,
             )
-    # A vertical countersink on a Z extrusion is a cone. A draft, a boss
-    # chamfer, and a cone whose axis is not Z stay refused, with the same
-    # message as before. An X or Y extrusion never takes the countersink path,
-    # so a 45 degree chamfer on a side hole still falls through to the
-    # combined-extrusion script.
+    # A vertical countersink on a Z extrusion is a cone. A side frustum is
+    # already named as a boss. A draft, a boss chamfer, and any other cone
+    # whose axis is not Z stay refused, with the same message as before. An
+    # X or Y extrusion never takes the countersink path, so a 45 degree
+    # chamfer on a side hole still falls through to the combined-extrusion
+    # script.
     hole_cones = []
     if cone_regions:
         if axis != 2:
