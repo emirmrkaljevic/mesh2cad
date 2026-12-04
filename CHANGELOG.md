@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.37.0 - 2026-12-04
 
 - Parametric CadQuery, OpenSCAD, and FreeCAD export write a cone frustum on a flat vertical side wall of a single Z extrusion. The names stay the side-boss names: `boss_N_d`, `boss_N_h`, `boss_N_z`, `boss_N_dir`, and `boss_N_y` or `boss_N_x`. `boss_N_top_d` is the free-end diameter. `boss_N_d` stays the diameter at the wall. Both circles have to lie inside the wall. The top diameter is written only when the two differ by more than max(8·tol, 0.1) mm. CadQuery and FreeCAD fuse `makeCone` from the wall along `boss_N_dir`. OpenSCAD rotates a `cylinder` with `d1` and `d2`. A coaxial hole on that frustum stays `boss_N_hole_d`, and `boss_N_hole_depth` when the hole is blind. The hole has to be smaller than the smaller end. `mesh2cad edit`, `mesh2cad params`, and the MCP tools `list_params` / `edit_params` list `boss_N_top_d` as a diameter. `boss_N_top_d` at or below 0 is refused. An edit that pushes the free-end circle out of the wall is refused. A hole at least as wide as the smaller end is refused. Nothing is written in those cases.
 - The accuracy gate is unchanged: max deviation at most max(4·tol, 0.1), volume error at most 1%.
