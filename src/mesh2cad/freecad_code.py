@@ -51,7 +51,8 @@ from pathlib import Path
 
 import trimesh
 
-from .csg import _OVERLAP, _fmt_py, _grown_expr, _hole_limits, _names, _param_rows
+from .csg import (_OVERLAP, _boss_z_expr, _fmt_py, _grown_expr, _hole_limits, _names,
+                    _param_rows)
 from .extrude import (SIDE_FAR_PY, SIDE_WALL_PY, boss_base_z, boss_frustum_ends,
                       profile_cbore_cutter, profile_csk_exprs, profile_cutter,
                       profile_has_side_boss, profile_has_side_through_hole,
@@ -783,6 +784,15 @@ def _render_csg(feats: dict, tol: float, source: str | None) -> str:
         op = "fuse" if union else "common"
         for var in vars_[1:]:
             body.append(f"result = result.{op}({var})")
+    elif vars_ and vars_[0] != "result":
+        body.append(f"result = {vars_[0]}")
+    bosses = feats.get("bosses") or []
+    for i, boss in enumerate(bosses, 1):
+        z = _boss_z_expr(names, boss["host"])
+        body.append(
+            f"result = result.fuse(Part.makeCylinder(boss_{i}_d / 2, boss_{i}_h + {_OVERLAP}, "
+            f"App.Vector(boss_{i}_x, boss_{i}_y, {z} - {_OVERLAP}), App.Vector(0, 0, 1)))"
+        )
     for i, cut in enumerate(csg["cuts"], 1):
         origin, length = _span(f"cut_{i}_0", f"cut_{i}_len", True)
         body.extend(_extrude_lines(
@@ -791,7 +801,7 @@ def _render_csg(feats: dict, tol: float, source: str | None) -> str:
         body.append(f"result = result.cut(cut_{i}_solid)")
     for i, hole in enumerate(feats.get("holes") or [], 1):
         n = f"hole_{i}"
-        lo, hi = _hole_limits(hole, i, positives, names, "cadquery", union)
+        lo, hi = _hole_limits(hole, i, positives, names, "cadquery", union, bosses)
         body.extend(_hole_lines(n, hole, lo, hi))
     for i, cone in enumerate(csg.get("cones") or [], 1):
         n = f"cone_{i}"

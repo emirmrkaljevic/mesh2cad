@@ -587,6 +587,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
     if solids:
         _check_holes(scalars, notes, solids, mode)
         _check_outline_bosses(scalars, solids, mode)
+        _check_combined_bosses(script, scalars, solids, mode)
         _check_patterns(scalars, solids, mode)
         _check_slots(scalars, solids, mode)
         _check_overlaps(scalars)
@@ -885,6 +886,86 @@ def _check_outline_bosses(scalars, solids, mode: str) -> None:
         _require_fit(
             name, value / 2.0, "Z", (scalars[f"boss_{idx}_x"], scalars[f"boss_{idx}_y"]),
             solids, mode, label=name, noun="boss",
+        )
+
+
+def _point_in_extrusion(solid: _Extrusion, x: float, y: float, z: float, slack: float = 0.0) -> bool:
+    """True when ``(x, y, z)`` lies in the extrusion, including a slack band."""
+    if solid.axis == "Z":
+        if not (solid.origin - slack <= z <= solid.origin + solid.length + slack):
+            return False
+        return _inside(solid.outline, x, y, slack)
+    if solid.axis == "X":
+        if not (solid.origin - slack <= x <= solid.origin + solid.length + slack):
+            return False
+        return _inside(solid.outline, y, z, slack)
+    if solid.axis == "Y":
+        if not (solid.origin - slack <= y <= solid.origin + solid.length + slack):
+            return False
+        return _inside(solid.outline, x, z, slack)
+    return False
+
+
+def _circle_on_host_face(solids, mode: str, host: _Extrusion, x: float, y: float, radius: float) -> bool:
+    """The circle sits on ``host``'s top and that face is exposed there."""
+    slack = 0.05
+    samples = _samples(x, y, max(float(radius) - slack, 0.0))
+    top = float(host.origin) + float(host.length)
+
+    def combined(px: float, py: float, z: float) -> bool:
+        flags = [_point_in_extrusion(solid, px, py, z, slack) for solid in solids]
+        if mode == "intersect":
+            return all(flags)
+        return any(flags)
+
+    for sx, sy in samples:
+        if not _inside(host.outline, sx, sy, slack):
+            return False
+        if not combined(sx, sy, top - 0.2):
+            return False
+        if combined(sx, sy, top + 0.2):
+            return False
+    return True
+
+
+def _check_combined_bosses(script: Script, scalars, solids, mode: str) -> None:
+    """A boss on a combined extrusion has to stay on the top face it was given."""
+    if mode not in ("union", "intersect"):
+        return
+    notes = script.notes()
+    by = {param.name: param for param in script.parameters}
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"boss_(\d+)_d", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        if f"boss_{idx}_z" in scalars or f"boss_{idx}_dir" in scalars:
+            continue
+        if f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
+            continue
+        found = re.search(r"height above (extrude_[A-Za-z0-9]+)", notes.get(f"boss_{idx}_h", ""))
+        if not found:
+            continue
+        stem = found.group(1)
+        suffix = stem[len("extrude_"):]
+        outline = by.get(f"outline_{suffix}")
+        length = scalars.get(f"{stem}_len")
+        if outline is None or length is None or not _is_points(outline.value):
+            continue
+        axis = suffix[0].upper()
+        if axis != "Z":
+            continue
+        host = _Extrusion(
+            axis, float(scalars.get(f"{stem}_0", 0.0)), float(length), outline.value, "xy",
+        )
+        if _circle_on_host_face(
+                solids, mode, host,
+                float(scalars[f"boss_{idx}_x"]), float(scalars[f"boss_{idx}_y"]),
+                float(value) / 2.0):
+            continue
+        raise GeometryError(
+            f"{name}={format_number(float(value))} does not fit: "
+            f"the boss circle leaves the face it sits on"
         )
 
 
