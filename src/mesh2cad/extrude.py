@@ -31,7 +31,11 @@ radius is ``outline_fillet_r`` and ``outline`` stays the sharp polygon the
 walls meet at. A single Z extrusion whose side walls are all planes at one
 draft angle is ``extrude_draft`` (degrees, positive makes the top smaller).
 ``outline`` stays the bottom polygon. The top is that polygon offset inward
-by ``extrude_len * tan(extrude_draft)``. The outline vertices and the
+by ``extrude_len * tan(extrude_draft)``. The same outline may carry both: the
+side walls are drafted planes and the vertical corners are cones, because the
+round is drafted too. ``outline_fillet_r`` is then the radius at the bottom.
+A 2D offset of that rounded outline moves convex radii to ``r - d`` and
+concave radii to ``r + d``, with ``d`` the same offset. The outline vertices and the
 extrusion length become named parameters. The box/pad vocabulary stays in
 charge for parts it already explains; this module is the fallback.
 """
@@ -43,10 +47,11 @@ from collections import defaultdict
 import numpy as np
 import trimesh
 
-from .fit import Cone, Cylinder, Plane, Sphere, fit_principal_cylinder
+from .fit import (Cone, Cylinder, Plane, Sphere, fit_cone, fit_cone_about_axis,
+                   fit_principal_cylinder, refine_cone)
 from .parametric import (Segment, Unsupported, _boss_wall_radius, _nice,
                          _plain_or_counterbore, _principal_axis, _snap, real_taper)
-from .segment import _partial_span
+from .segment import _angular_gap, _partial_span
 
 # Right-handed profile coordinates, in the order stored in ``outline``.
 # X extrusion: (y, z). Y extrusion: (x, z). Z extrusion: (x, y).
@@ -419,7 +424,8 @@ def _uniform_offset(bottom, top, tol: float) -> float | None:
     return best[1]
 
 
-def _draft_profile(m, low, high, wall_planes, U, V, tol, origin, length, regions):
+def _draft_profile(m, low, high, wall_planes, U, V, tol, origin, length, regions,
+                   round_corners=False):
     """Bottom outline, hole loops, and the shared draft angle.
 
     Every side plane has to carry the same angle, and the top polygon has to
@@ -436,9 +442,11 @@ def _draft_profile(m, low, high, wall_planes, U, V, tol, origin, length, regions
     if spread > max(3.0, 60.0 * tol) or abs(med) < 2.0:
         raise _Reject("side walls do not share one draft angle", 6)
     low_built = _polygons_from_cap(
-        m, _cap_faces(m, low, 2), wall_planes, U, V, tol, height=float(origin))
+        m, _cap_faces(m, low, 2), wall_planes, U, V, tol, round_corners,
+        height=float(origin))
     high_built = _polygons_from_cap(
-        m, _cap_faces(m, high, 2), wall_planes, U, V, tol, height=float(origin + length))
+        m, _cap_faces(m, high, 2), wall_planes, U, V, tol, round_corners,
+        height=float(origin + length))
     if (not low_built or not high_built or low_built[0][1] != "polygon"
             or high_built[0][1] != "polygon"):
         raise _Reject("the top outline is not one draft of the bottom outline", 6)
@@ -994,6 +1002,32 @@ def outline_fillet_conflict(outline, radius: float):
         if float(radius) * (tans[i] + tans[(i + 1) % n]) >= length - 1e-9:
             return (length,)
     return None
+
+
+def draft_corner_radii(outline, radius: float, dist: float):
+    """``(convex, top_radius)`` at each corner after an inward offset of ``dist``.
+
+    A positive ``dist`` is the top of a positive draft. Convex corners shrink
+    to ``radius - dist``. Concave corners grow to ``radius + dist``. That is
+    what a 2D offset of a rounded outline does, and it is the cone a drafted
+    vertical corner sweeps. None when a corner cannot take a fillet.
+    """
+    pts = _outline_pts(outline)
+    if pts is None or float(radius) <= 0.0:
+        return None
+    out = []
+    n = len(pts)
+    for i, corner in enumerate(pts):
+        got = _turn(pts[i - 1], corner, pts[(i + 1) % n])
+        if got is None:
+            return None
+        theta = got[0]
+        half = abs(theta) / 2.0
+        if half < math.radians(8.0) or abs(abs(theta) - math.pi) < math.radians(4.0):
+            return None
+        top = float(radius) - float(dist) if theta > 0.0 else float(radius) + float(dist)
+        out.append((theta > 0.0, top))
+    return out
 
 
 def _piled_end(verts, sign: int, tol: float) -> float:
@@ -1918,9 +1952,10 @@ def _z_cone_boss_plan(mesh, caps, regions, tol):
         faces = np.concatenate([region.faces for region in group["regs"]])
         near_45 = abs(float(cone.half_angle) - math.pi / 4.0) <= forty_five
         if not _cone_full_turn(mesh, cone, faces):
-            if near_45:
-                continue
-            raise _Reject("a tapered boss on an extruded outline is not supported yet", 6)
+            # A 45 degree fragment is a chamfer. Any other partial turn is not
+            # a boss wall: a drafted vertical corner is one of those cones, and
+            # the fillet path names it. A full turn is still required of a boss.
+            continue
         verts = np.vstack([
             mesh.vertices[np.unique(mesh.faces[region.faces])] for region in group["regs"]
         ])
@@ -2829,8 +2864,10 @@ def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
         P.append(("extrude_draft", _nice(pr["draft"], 0.5),
                   "draft angle; positive makes the top smaller"))
     if pr.get("fillet_r"):
-        P.append(("outline_fillet_r", _nice(pr["fillet_r"], tol),
-                  "radius of every vertical corner"))
+        note = "radius of every vertical corner"
+        if pr.get("draft") is not None:
+            note = "radius of every vertical corner at the bottom outline"
+        P.append(("outline_fillet_r", _nice(pr["fillet_r"], tol), note))
     _SIDE_FACE = {1: "+X", -1: "-X", 2: "+Y", -2: "-Y"}
     for i, d in enumerate(feats.get("bosses") or [], 1):
         n = f"boss_{i}"
@@ -3181,6 +3218,235 @@ def _matched_outline(m, low, high, axis, wall_planes, U, V, tol, round_corners, 
     return outline, cutouts, curve_loops
 
 
+def _shared_draft_angle(m, regions, tol) -> float | None:
+    """Median draft of ``regions``, or None when they do not agree."""
+    angles = []
+    for region in regions:
+        ang = _plane_draft_angle(m, region)
+        if ang is None:
+            return None
+        angles.append(ang)
+    if not angles:
+        return None
+    med = float(np.median(angles))
+    spread = max(abs(a - med) for a in angles)
+    if spread > max(3.0, 60.0 * tol) or abs(med) < 2.0:
+        return None
+    return med
+
+
+def _cone_section(cone, z: float):
+    """``(x, y, radius)`` where a vertical cone meets height ``z``.
+
+    None when the axis is not close to Z, or the height is behind the apex.
+    """
+    direction = _unit(cone.axis)
+    if abs(float(direction[2])) < math.cos(math.radians(12.0)):
+        return None
+    apex = np.asarray(cone.apex, float)
+    t = (float(z) - float(apex[2])) / float(direction[2])
+    if t <= 1e-6:
+        return None
+    point = apex + t * direction
+    radius = t * math.tan(float(cone.half_angle))
+    if not math.isfinite(radius) or radius <= 0.0:
+        return None
+    return float(point[0]), float(point[1]), float(radius)
+
+
+def _cone_span(m, cone, faces) -> float | None:
+    verts = m.vertices[np.unique(m.faces[faces])]
+    if len(verts) < 6:
+        return None
+    gap = _angular_gap(cone.axis, cone.apex, verts)
+    if gap is None:
+        return None
+    return 2.0 * math.pi - float(gap)
+
+
+def _draft_corner_cones(m, regions, tol, origin, length):
+    """Partial vertical cones that can be the drafted corners of one extrusion.
+
+    A countersink is a short cone. A corner round runs the whole height, and
+    its radius changes with that height because the round is drafted too.
+    """
+    parts = []
+    z0 = float(origin)
+    z1 = float(origin + length)
+    for region in regions:
+        surface = region.surface
+        if not isinstance(surface, Cone) or region.area < _min_area(m) or not len(region.faces):
+            continue
+        if _principal_axis(surface.axis) not in (2, None):
+            continue
+        if abs(float(_unit(surface.axis)[2])) < math.cos(math.radians(12.0)):
+            continue
+        span = _cone_span(m, surface, region.faces)
+        if span is None or span < math.radians(8.0) or span > math.radians(200.0):
+            continue
+        bottom = _cone_section(surface, z0)
+        top = _cone_section(surface, z1)
+        if bottom is None or top is None:
+            continue
+        verts = m.vertices[np.unique(m.faces[region.faces])]
+        parts.append({
+            "radius": bottom[2],
+            "top_radius": top[2],
+            "x": bottom[0],
+            "y": bottom[1],
+            "span": float(span),
+            "area": float(region.area),
+            "z0": float(verts[:, 2].min()),
+            "z1": float(verts[:, 2].max()),
+            "ids": [id(region)],
+            "half": float(surface.half_angle),
+            "outward": _cone_outward(m, region, surface),
+        })
+    gap = _eps(tol, 0.35)
+    zgap = max(6.0 * tol, 0.55)
+    kept = []
+    for part in parts:
+        if part["z0"] > z0 + zgap or part["z1"] < z1 - zgap:
+            continue
+        kept.append(part)
+    kept.sort(key=lambda item: -item["area"])
+    merged = []
+    near = max(4.0 * tol, 0.4)
+    for part in kept:
+        for group in merged:
+            if (math.hypot(group["x"] - part["x"], group["y"] - part["y"]) <= near
+                    and abs(group["radius"] - part["radius"]) <= near
+                    and group["span"] + part["span"] <= math.radians(210.0)
+                    and group["outward"] == part["outward"]):
+                area = group["area"] + part["area"]
+                group["x"] = (group["x"] * group["area"] + part["x"] * part["area"]) / area
+                group["y"] = (group["y"] * group["area"] + part["y"] * part["area"]) / area
+                group["radius"] = (group["radius"] * group["area"] + part["radius"] * part["area"]) / area
+                group["top_radius"] = (
+                    group["top_radius"] * group["area"] + part["top_radius"] * part["area"]) / area
+                group["half"] = (group["half"] * group["area"] + part["half"] * part["area"]) / area
+                group["span"] += part["span"]
+                group["area"] = area
+                group["z0"] = min(group["z0"], part["z0"])
+                group["z1"] = max(group["z1"], part["z1"])
+                group["ids"].extend(part["ids"])
+                break
+        else:
+            merged.append(dict(part))
+    out = []
+    for group in merged:
+        if group["span"] < math.radians(12.0) or group["span"] > math.radians(200.0):
+            continue
+        if group["z0"] > z0 + zgap or group["z1"] < z1 - zgap:
+            continue
+        out.append(group)
+    return out
+
+
+def _end_curve_loops(m, low, high, wall_planes, U, V, tol, origin, length):
+    """Curve loops on the two caps, skipping the outer boundary."""
+    curves = []
+    for cluster, height in ((low, float(origin)), (high, float(origin + length))):
+        built = _polygons_from_cap(
+            m, _cap_faces(m, cluster, 2), wall_planes, U, V, tol, True, height=height)
+        if not built:
+            continue
+        for _area, kind, pts in built[1:]:
+            if kind != "polygon":
+                curves.append(pts)
+    return curves
+
+
+def _rebuild_draft_fillet_outline(m, low, wall_planes, fillets, U, V, tol, origin):
+    """Sharp bottom outline from the cone centres and the wall planes."""
+    lines = []
+    for wall in wall_planes:
+        line = _wall_line(wall, U, V, height=float(origin))
+        if line is not None:
+            lines.append(line)
+    if len(lines) < 3:
+        return None
+    corners = _ordered_fillet_corners(
+        m, _cap_faces(m, low, 2), fillets, lines, U, V, tol)
+    if not corners or len(corners) < 3:
+        return None
+    outline = _nice_loop(_drop_collinear(corners, tol), max(float(tol), 0.15))
+    if len(outline) < 3 or abs(_shoelace(outline)) < 1e-3:
+        return None
+    return outline
+
+
+def _rounds_follow_draft(outline, cones, radius, length, angle, tol) -> bool:
+    """True when each corner cone has the radius a drafted fillet would."""
+    pts = [(float(p[0]), float(p[1])) for p in outline]
+    if len(pts) != len(cones):
+        return False
+    dist = float(length) * math.tan(math.radians(float(angle)))
+    limit = max(8.0 * tol, 0.6)
+    rad_tol = max(8.0 * tol, 0.5)
+    ang_tol = max(4.0, 80.0 * tol)
+    unused = list(cones)
+    n = len(pts)
+    for i, corner in enumerate(pts):
+        got = _fillet_center_at(pts[i - 1], corner, pts[(i + 1) % n], radius)
+        if got is None:
+            return False
+        center, theta = got
+        best_i, best_d = None, None
+        for j, cand in enumerate(unused):
+            d = math.hypot(cand["x"] - center[0], cand["y"] - center[1])
+            if best_d is None or d < best_d:
+                best_i, best_d = j, d
+        if best_i is None or best_d > limit:
+            return False
+        cand = unused.pop(best_i)
+        expected = float(radius) - dist if theta > 0.0 else float(radius) + dist
+        if expected <= max(2.0 * tol, 0.05):
+            return False
+        if abs(float(cand["top_radius"]) - expected) > rad_tol:
+            return False
+        if abs(math.degrees(float(cand["half"])) - abs(float(angle))) > ang_tol:
+            return False
+        if bool(cand["outward"]) != (theta > 0.0):
+            return False
+    return True
+
+
+def _draft_with_rounds(m, low, high, wall_planes, regions, cones, U, V, tol, origin, length):
+    """Sharp bottom outline, draft angle, and the shared bottom fillet radius."""
+    outline = curves = angle = None
+    try:
+        outline, curves, angle = _draft_profile(
+            m, low, high, wall_planes, U, V, tol, origin, length, regions, round_corners=True)
+    except _Reject:
+        outline = None
+    radius, ids = (None, set())
+    if outline is not None:
+        radius, ids = _assign_outline_fillets(outline, cones, tol)
+        if radius is None:
+            outline = None
+    if outline is None:
+        outline = _rebuild_draft_fillet_outline(m, low, wall_planes, cones, U, V, tol, origin)
+        if outline is None:
+            raise _Reject("a rounded corner on a drafted outline is not one outline_fillet_r", 6)
+        radius, ids = _assign_outline_fillets(outline, cones, tol)
+        if radius is None:
+            raise _Reject("vertical corners of a drafted outline do not share one radius", 6)
+        angle = _shared_draft_angle(m, regions, tol)
+        if angle is None:
+            raise _Reject("side walls do not share one draft angle", 6)
+        curves = _end_curve_loops(m, low, high, wall_planes, U, V, tol, origin, length)
+    if angle is None or not _rounds_follow_draft(outline, cones, radius, length, angle, tol):
+        raise _Reject("a rounded corner on a drafted outline does not follow the draft", 6)
+    dist = float(length) * math.tan(math.radians(float(angle)))
+    if offset_polygon(outline, dist) is None:
+        raise _Reject("extrude_draft collapses the top outline", 6)
+    varied = draft_corner_radii(outline, radius, dist)
+    if varied is None or any(top <= max(2.0 * tol, 0.05) for _convex, top in varied):
+        raise _Reject("a convex top radius would go to 0 or below", 6)
+    return outline, curves, float(angle), float(radius), ids
+
+
 def _along(m, regions, tol, axis: int) -> dict:
     ang = 4.0
     planes = []
@@ -3338,14 +3604,22 @@ def _along(m, regions, tol, axis: int) -> dict:
     if draft_regions is not None:
         if boss_preview or side_previews:
             raise _Reject("a boss on a drafted outline is not supported yet", 6)
+        # A constant-radius cylinder is not the drafted round. A cone that
+        # runs the whole height, with one bottom radius, is outline_fillet_r.
         if _vertical_fillets(m, cylinders, tol, origin, length):
             raise _Reject(
                 "a draft together with outline_fillet_r is not supported yet", 6)
-        outline, curve_loops, draft_angle = _draft_profile(
-            m, low, high, wall_planes, U, V, tol, origin, length, draft_regions)
-        cutouts = []
-        fillet_radius = None
-        fillet_ids = set()
+        cone_fillets = _draft_corner_cones(m, regions, tol, origin, length)
+        if cone_fillets:
+            outline, curve_loops, draft_angle, fillet_radius, fillet_ids = _draft_with_rounds(
+                m, low, high, wall_planes, draft_regions, cone_fillets, U, V, tol, origin, length)
+            cutouts = []
+        else:
+            outline, curve_loops, draft_angle = _draft_profile(
+                m, low, high, wall_planes, U, V, tol, origin, length, draft_regions)
+            cutouts = []
+            fillet_radius = None
+            fillet_ids = set()
     else:
         # Vertical rounds are cylinder patches, not arcs stored in the outline.
         # The walls still meet at the sharp corner. One shared radius on every
@@ -3488,7 +3762,8 @@ def _along(m, regions, tol, axis: int) -> dict:
     # script.
     hole_cones = []
     if draft_angle is not None and any(
-            r.area >= _min_area(m) and id(r) not in used_cones for r in cone_regions):
+            r.area >= _min_area(m) and id(r) not in used_cones and id(r) not in fillet_ids
+            for r in cone_regions):
         raise _Reject(
             "a countersink or chamfer on a drafted outline is not supported yet", 6)
     if cone_regions:
@@ -3498,7 +3773,7 @@ def _along(m, regions, tol, axis: int) -> dict:
                 6,
             )
         for region in cone_regions:
-            if id(region) in used_cones:
+            if id(region) in used_cones or id(region) in fillet_ids:
                 continue
             cone = region.surface
             if (region.area < _min_area(m) or _principal_axis(cone.axis) != 2
@@ -3571,13 +3846,110 @@ def _summarize(failures: list[tuple[int, _Reject]]) -> str:
     return "not a straight extrusion. " + "; ".join(bits)
 
 
+def _refine_cone_centre(pts, centre):
+    """Move ``centre`` in XY so the radius changes linearly with height."""
+    from scipy.optimize import minimize
+
+    pts = np.asarray(pts, float)
+    start = np.asarray(centre[:2], float)
+
+    def cost(xy):
+        rho = np.linalg.norm(pts[:, :2] - xy, axis=1)
+        sol, *_ = np.linalg.lstsq(np.c_[pts[:, 2], np.ones(len(pts))], rho, rcond=None)
+        pred = float(sol[0]) * pts[:, 2] + float(sol[1])
+        return float(np.percentile(np.abs(rho - pred), 90))
+
+    opt = minimize(cost, start, method="Nelder-Mead",
+                   options={"xatol": 0.02, "fatol": 0.005, "maxiter": 50})
+    if not np.isfinite(opt.fun) or opt.fun > cost(start) + 1e-6:
+        return np.asarray(centre, float)
+    return np.array([float(opt.x[0]), float(opt.x[1]), float(centre[2])])
+
+
+def _cone_about_vertical(pts, centre, tol: float):
+    """Cone on the vertical line through ``centre``, or None."""
+    pts = np.asarray(pts, float)
+    centre = _refine_cone_centre(pts, centre)
+    rho = np.linalg.norm(pts[:, :2] - centre[:2], axis=1)
+    if float(np.ptp(pts[:, 2])) < max(4.0 * tol, 0.5):
+        return None
+    sol, *_ = np.linalg.lstsq(np.c_[pts[:, 2], np.ones(len(pts))], rho, rcond=None)
+    slope = float(sol[0])
+    if abs(slope) < math.tan(math.radians(1.5)):
+        return None
+    alpha = math.atan(abs(slope))
+    if not 0.025 < alpha < math.pi / 2.0 - 0.05:
+        return None
+    axis_sign = 1.0 if slope > 0.0 else -1.0
+    z_apex = -float(sol[1]) / slope
+    if not math.isfinite(z_apex):
+        return None
+    cone = Cone(
+        np.array([float(centre[0]), float(centre[1]), float(z_apex)]),
+        np.array([0.0, 0.0, axis_sign]),
+        float(alpha),
+    )
+    err = float(np.percentile(cone.distance(pts), 90))
+    if err > max(8.0 * tol, 0.25):
+        return None
+    return cone
+
+
+def _vertical_cone_on(mesh, region, tol: float):
+    """A Z cone on ``region`` when a vertical cylinder does not explain it.
+
+    Noise tilts the fitted axis of a drafted corner by a few degrees, and the
+    normal fit then calls the patch a cylinder. The vertices still sit on a
+    cone about Z. None when they do not.
+    """
+    if len(region.faces) < 8:
+        return None
+    pts = mesh.vertices[np.unique(mesh.faces[region.faces])]
+    if len(pts) < 8:
+        return None
+    surface = region.surface
+    direction = _unit(getattr(surface, "axis", (0.0, 0.0, 1.0)))
+    if abs(float(direction[2])) < math.cos(math.radians(18.0)):
+        return None
+    z_mid = float(np.median(pts[:, 2]))
+    if isinstance(surface, Cylinder):
+        comp = float(direction[2])
+        t = (z_mid - float(surface.point[2])) / comp
+        centre = np.asarray(surface.point, float) + t * direction
+        return _cone_about_vertical(pts, centre, tol)
+    if isinstance(surface, Cone) and abs(float(direction[2])) >= math.cos(math.radians(8.0)):
+        # Already a cone, a couple of degrees off Z. The apex x,y is the centre.
+        snapped = _cone_about_vertical(pts, surface.apex, tol)
+        if snapped is not None:
+            return snapped
+    cens = mesh.triangles_center[region.faces]
+    normals = mesh.face_normals[region.faces]
+    cone = fit_cone(cens, normals)
+    if cone is None:
+        return None
+    cone = refine_cone(cone, pts)
+    direction = _unit(cone.axis)
+    if abs(float(direction[2])) < math.cos(math.radians(18.0)):
+        return None
+    comp = float(direction[2])
+    t = (z_mid - float(cone.apex[2])) / comp
+    centre = np.asarray(cone.apex, float) + t * direction
+    locked = fit_cone_about_axis(centre, np.array([0.0, 0.0, 1.0 if comp > 0 else -1.0]), pts, normals)
+    if locked is not None and _principal_axis(locked.axis) == 2:
+        err = float(np.percentile(locked.distance(pts), 90))
+        if err <= max(8.0 * tol, 0.25):
+            return locked
+    return _cone_about_vertical(pts, centre, tol)
+
+
 def extract_extrusion(m: trimesh.Trimesh, regions, tol: float) -> dict:
     """Recognise one straight extrusion. Raises :class:`Unsupported` otherwise."""
     if any(r.surface is None for r in regions):
         raise Unsupported("part has unfitted (faceted) regions")
     # A noisy fillet can come back as a tilted cone. If the vertices lie on a
     # principal cylinder, use that for this fit and put the original surface
-    # back afterwards. A curve that is not that cylinder still refuses.
+    # back afterwards. A drafted corner is a cone about Z instead: the cylinder
+    # does not fit, and the cone does.
     replaced = []
     try:
         for r in regions:
@@ -3590,7 +3962,12 @@ def extract_extrusion(m: trimesh.Trimesh, regions, tol: float) -> dict:
                 pts = m.vertices[np.unique(m.faces[r.faces])] if len(r.faces) else np.zeros((0, 3))
                 cyl = fit_principal_cylinder(pts, tol)
                 if cyl is None:
-                    raise Unsupported("curved surface whose axis is not aligned with X, Y or Z")
+                    cone = _vertical_cone_on(m, r, tol)
+                    if cone is None:
+                        raise Unsupported("curved surface whose axis is not aligned with X, Y or Z")
+                    replaced.append((r, s))
+                    r.surface = cone
+                    continue
                 replaced.append((r, s))
                 r.surface = cyl
         failures = []

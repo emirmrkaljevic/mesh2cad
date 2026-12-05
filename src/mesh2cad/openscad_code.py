@@ -26,7 +26,11 @@ extrusion is ``linear_extrude`` of ``polygon(outline)``. A drafted Z extrusion
 is a polyhedron between that outline and the same outline offset inward by
 ``extrude_len * tan(extrude_draft)``. Vertical corners of
 a Z extrusion that share one radius are ``offset`` around that sharp outline,
-sized by ``outline_fillet_r``.
+sized by ``outline_fillet_r``. When that extrusion is also drafted,
+``outline_fillet_r`` is the radius at the bottom and the solid is a polyhedron
+between the rounded bottom and the rounded top. A convex corner at the top
+has radius ``outline_fillet_r - extrude_len * tan(extrude_draft)`` and a
+concave corner has ``outline_fillet_r + extrude_len * tan(extrude_draft)``.
 Several of those, cut, intersected, or stacked as partial-depth extrusions,
 are the same polygons under ``intersection`` / ``union`` / ``difference``,
 and a counterbored hole is a second cylinder. A face tilted to X, Y, and Z
@@ -637,6 +641,107 @@ function _offset_outline(pts, dist) = [for (i = [0:len(pts) - 1]) _draft_corner(
 """.strip("\n")
 
 
+# Rounded bottom lofted to the rounded top. outline_fillet_r is the bottom
+# radius. Convex corners become r - dist and concave corners r + dist.
+_DRAFT_FILLET_FNS = r"""
+function _df_len(v) = sqrt(v[0] * v[0] + v[1] * v[1]);
+function _df_turn(prev, corner, nxt) =
+  let(
+    din = corner - prev,
+    dout = nxt - corner,
+    uin = din / _df_len(din),
+    uout = dout / _df_len(dout),
+    cross = uin[0] * uout[1] - uin[1] * uout[0],
+    dot = uin[0] * uout[0] + uin[1] * uout[1],
+    theta = atan2(cross, dot),
+    bis = [-uin[1] - uout[1], uin[0] + uout[0]],
+    bl = _df_len(bis),
+    sign = theta > 0 ? 1 : -1,
+    dir = bis / bl * sign
+  ) [theta, dir[0], dir[1], uin[0], uin[1], uout[0], uout[1]];
+function _df_segs(theta, radius) =
+  let(step = 2 * acos(max(0, min(1, 1 - 0.015 / max(radius, 0.2)))))
+  max(2, ceil(abs(theta) / max(step, 1)));
+function _df_corner(pts, i, radius, dist, seg_r) =
+  let(
+    n = len(pts),
+    corner = pts[i],
+    tr = _df_turn(pts[(i + n - 1) % n], corner, pts[(i + 1) % n]),
+    theta = tr[0],
+    half = abs(theta) / 2,
+    base = radius / sin(half),
+    cx = corner[0] + base * tr[1],
+    cy = corner[1] + base * tr[2],
+    r = radius + (theta > 0 ? -dist : dist),
+    tang = radius / tan(half),
+    t0 = [corner[0] - tr[3] * tang, corner[1] - tr[4] * tang],
+    a0 = atan2(t0[1] - cy, t0[0] - cx),
+    nseg = _df_segs(theta, seg_r),
+    arc = [for (k = [0:nseg - 1])
+      let(a = a0 + theta * k / nseg)
+      [cx + r * cos(a), cy + r * sin(a)]],
+    tend = [cx + r * cos(a0 + theta), cy + r * sin(a0 + theta)]
+  ) concat(arc, [tend]);
+function _df_loop(pts, radius, dist, seg_r) =
+  [for (i = [0:len(pts) - 1]) each _df_corner(pts, i, radius, dist, seg_r)];
+function _df_cross(a, b, c) = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+function _df_in(p, a, b, c) =
+  _df_cross(a, b, p) > 1e-8 && _df_cross(b, c, p) > 1e-8 && _df_cross(c, a, p) > 1e-8;
+function _df_ear(pts, idx, i) =
+  let(
+    n = len(idx),
+    i0 = idx[(i + n - 1) % n],
+    i1 = idx[i],
+    i2 = idx[(i + 1) % n]
+  )
+  _df_cross(pts[i0], pts[i1], pts[i2]) > 1e-8 &&
+  len([for (j = [0:n - 1])
+    if (idx[j] != i0 && idx[j] != i1 && idx[j] != i2
+        && _df_in(pts[idx[j]], pts[i0], pts[i1], pts[i2])) 1]) == 0;
+function _df_ear_at(pts, idx) =
+  let(found = [for (i = [0:len(idx) - 1]) if (_df_ear(pts, idx, i)) i])
+  len(found) > 0 ? found[0] : -1;
+function _df_clip(pts, idx, tris, guard) =
+  len(idx) == 3 ? concat(tris, [[idx[0], idx[1], idx[2]]]) :
+  guard <= 0 ? tris :
+  let(ear = _df_ear_at(pts, idx))
+  ear < 0 ? tris :
+  let(
+    n = len(idx),
+    tri = [idx[(ear + n - 1) % n], idx[ear], idx[(ear + 1) % n]],
+    next = [for (k = [0:n - 1]) if (k != ear) idx[k]]
+  ) _df_clip(pts, next, concat(tris, [tri]), guard - 1);
+function _df_triangles(pts) = _df_clip(pts, [for (i = [0:len(pts) - 1]) i], [], len(pts));
+""".strip("\n")
+
+
+def _drafted_fillet_module() -> str:
+    """Polyhedron between the rounded bottom and the rounded top."""
+    return "\n".join([
+        "module _drafted_fillet() {",
+        "  dist = extrude_len * tan(extrude_draft);",
+        "  seg_r = outline_fillet_r + abs(dist);",
+        "  bottom = _df_loop(outline, outline_fillet_r, 0, seg_r);",
+        "  top = _df_loop(outline, outline_fillet_r, dist, seg_r);",
+        "  n = len(bottom);",
+        "  cap_b = _df_triangles(bottom);",
+        "  cap_t = _df_triangles(top);",
+        "  polyhedron(",
+        "    points = concat(",
+        "      [for (p = bottom) [p[0], p[1], extrude_0]],",
+        "      [for (p = top) [p[0], p[1], extrude_0 + extrude_len]]",
+        "    ),",
+        "    faces = concat(",
+        "      cap_b,",
+        "      [for (t = cap_t) [n + t[0], n + t[2], n + t[1]]],",
+        "      [for (i = [0:n - 1]) [(i + 1) % n, i, n + i, n + ((i + 1) % n)]]",
+        "    ),",
+        "    convexity = 8",
+        "  );",
+        "}",
+    ])
+
+
 def _drafted_module(outline) -> str:
     """Module that lofts the bottom outline to its inward offset."""
     tris = cap_triangles(outline)
@@ -668,7 +773,10 @@ def _profile_model(feats: dict) -> list[str]:
     pr = feats["profile"]
     axis = pr["axis"]
     drafted = pr.get("draft") is not None and axis == "Z"
-    if pr.get("fillet_r") and axis == "Z":
+    drafted_fillet = drafted and pr.get("fillet_r")
+    if drafted_fillet:
+        outer = "polygon(outline);"
+    elif pr.get("fillet_r") and axis == "Z":
         # Expand, then shrink with a round join, then the same the other way.
         # The first pair rounds concave corners. The second rounds convex ones.
         # The straight edges stay on the sharp outline. Cutouts stay square.
@@ -689,7 +797,9 @@ def _profile_model(feats: dict) -> list[str]:
         profile_2d = "\n".join(cut_lines)
     else:
         profile_2d = outer
-    if drafted:
+    if drafted_fillet:
+        placed = "_drafted_fillet();"
+    elif drafted:
         placed = "_drafted_outline();"
     elif axis == "Z":
         placed = "translate([0, 0, extrude_0])\n  linear_extrude(extrude_len)\n" + _indent(profile_2d, 2)
@@ -758,7 +868,11 @@ def _profile_model(feats: dict) -> list[str]:
             )
     solids = [placed, *bosses]
     lines = ["// --- model ---"]
-    if drafted:
+    if drafted_fillet:
+        lines.append(_DRAFT_FILLET_FNS)
+        lines.append(_drafted_fillet_module())
+        lines.append("")
+    elif drafted:
         lines.append(_DRAFT_FNS)
         lines.append(_drafted_module(pr["outline"]))
         lines.append("")

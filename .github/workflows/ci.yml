@@ -36,6 +36,7 @@ jobs:
               tests/test_tapered_bottom_bosses.py
               tests/test_tapered_side_bosses.py
               tests/test_outline_fillet.py
+              tests/test_draft_fillet.py
               tests/test_outline_holes.py
               tests/test_params.py
               tests/test_mcp.py

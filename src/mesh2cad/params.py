@@ -763,6 +763,17 @@ def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
         raise GeometryError(
             f"outline_fillet_r={format_number(radius)} does not fit this outline"
         )
+    # On a drafted outline the centre stays put and the radius changes with
+    # height. The larger end is the one a hole can cross.
+    clearance = [radius] * len(centers)
+    if "extrude_draft" in scalars:
+        from .extrude import draft_corner_radii
+
+        dist = float(scalars["extrude_len"]) * math.tan(
+            math.radians(float(scalars["extrude_draft"])))
+        varied = draft_corner_radii(param.value, radius, dist)
+        if varied is not None and len(varied) == len(centers):
+            clearance = [max(radius, top) for _convex, top in varied]
     disks = []
     for name, value in scalars.items():
         matched = re.fullmatch(r"(hole|boss)_(\d+)_d", name)
@@ -785,8 +796,8 @@ def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
                     owner = wider
         disks.append((owner, scalars[f"{kind}_{idx}_x"], scalars[f"{kind}_{idx}_y"], rad))
     for name, x, y, rad in disks:
-        for cx, cy in centers:
-            if math.hypot(float(x) - cx, float(y) - cy) + 0.05 < radius + rad:
+        for (cx, cy), limit in zip(centers, clearance):
+            if math.hypot(float(x) - cx, float(y) - cy) + 0.05 < limit + rad:
                 raise GeometryError(
                     f"{name}={format_number(rad * 2.0)} does not fit: it crosses "
                     f"a rounded corner of the outline"
@@ -810,6 +821,19 @@ def _check_extrude_draft(script: Script, scalars: dict[str, float]) -> None:
     length = float(scalars["extrude_len"])
     dist = length * math.tan(math.radians(angle))
     outline = param.value
+    if "outline_fillet_r" in scalars:
+        from .extrude import draft_corner_radii
+
+        varied = draft_corner_radii(outline, float(scalars["outline_fillet_r"]), dist)
+        if varied is not None:
+            for convex, top_r in varied:
+                if top_r <= 1e-9:
+                    kind = "convex" if convex else "concave"
+                    raise GeometryError(
+                        f"extrude_draft={format_number(angle)} with outline_fillet_r="
+                        f"{format_number(float(scalars['outline_fillet_r']))} leaves a "
+                        f"{kind} top radius of 0 or less"
+                    )
     top = offset_polygon(outline, dist)
     if top is None:
         raise GeometryError(
