@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.39.0 - 2026-12-05
 
 - Parametric CadQuery, OpenSCAD, and FreeCAD export write a straight round boss on a flat face perpendicular to Z of a combined extrusion. The names stay `boss_N_d`, `boss_N_h`, `boss_N_x`, and `boss_N_y`. The face is the top of one extrusion: `extrude_z1_0 + extrude_z1_len` on a partial-depth union, or `extrude_z_0 + extrude_z_len` on an intersection. The cylinder starts 0.02 mm below that face and is 0.02 mm longer, so the union is one solid. The free end stays at the named height. A through-hole coaxial with the boss stays `hole_N_d`, and the cutter runs out to that face plus `boss_N_h`. `mesh2cad edit`, `mesh2cad params`, and the MCP tools `list_params` / `edit_params` list and edit those numbers. `boss_N_d` or `boss_N_h` at or below 0 is refused. An edit that pushes the circle off the face is refused. Nothing is written in those cases. A boss on the bottom face of a combined extrusion, and a boss on a side wall of that solid, stay refused.
 - The accuracy gate is unchanged: max deviation at most max(4·tol, 0.1), volume error at most 1%.
