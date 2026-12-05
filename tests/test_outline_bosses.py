@@ -266,17 +266,35 @@ def test_hole_that_meets_a_boss_and_stops_is_refused():
     assert "a hole meets a boss but does not pass through it" in _refuse(solid)
 
 
-def test_boss_on_a_combined_extrusion_is_refused():
+def test_boss_on_an_intersection_is_written():
+    """A straight boss on the exposed top of an intersection uses the boss names."""
     solid = orthogonal_intersection().union(cq.Workplane().add(
         cq.Solid.makeCylinder(4.0, 6.0, cq.Vector(10.0, 10.0, 12.0), cq.Vector(0, 0, 1))))
-    assert "a boss on a combined extrusion is not supported yet" in _refuse(solid)
+    ref = to_mesh(solid)
+    res = convert_mesh(ref, tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= 0.1
+    assert q["volume_error_pct"] <= 1.0
+    params = _params(code)
+    assert params["boss_1_d"] == pytest.approx(8.0, abs=0.05)
+    assert params["boss_1_h"] == pytest.approx(6.0, abs=0.05)
+    assert params["boss_1_x"] == pytest.approx(10.0, abs=0.05)
+    assert params["boss_1_y"] == pytest.approx(10.0, abs=0.05)
 
 
-def test_boss_on_two_extrusions_is_refused():
-    """A union of two Z outlines is not one extrusion, so the boss stays refused."""
+def test_boss_on_two_extrusions_is_written():
+    """A boss on the lower step of a union of two Z outlines is the same names."""
     base = _l()
-    step = (cq.Workplane("XY").polyline([(20, 22), (40, 22), (40, 36), (28, 36)])
+    step = (cq.Workplane("XY").polyline([(2, 24), (14, 24), (14, 36), (2, 36)])
             .close().extrude(4).translate((0, 0, 6)))
-    boss = cq.Solid.makeCylinder(4.0, 5.0, cq.Vector(8.0, 8.0, 6.0), cq.Vector(0, 0, 1))
-    message = _refuse(base.union(step).union(cq.Workplane().add(boss)))
-    assert "a boss on a combined extrusion is not supported yet" in message
+    boss = cq.Solid.makeCylinder(4.0, 5.0, cq.Vector(30.0, 9.0, 6.0), cq.Vector(0, 0, 1))
+    ref = to_mesh(base.union(step).union(cq.Workplane().add(boss)))
+    res = convert_mesh(ref, tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= 0.1
+    assert q["volume_error_pct"] <= 1.0
+    params = _params(code)
+    assert params["boss_1_d"] == pytest.approx(8.0, abs=0.05)
+    assert params["boss_1_h"] == pytest.approx(5.0, abs=0.05)
+    assert params["boss_1_x"] == pytest.approx(30.0, abs=0.05)
+    assert params["boss_1_y"] == pytest.approx(9.0, abs=0.05)

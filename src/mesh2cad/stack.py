@@ -196,7 +196,10 @@ def _stable_outline(mesh, z0, z1, tol):
         if not got:
             return None
         loops.append(got[0][1])
-    lim = max(4.0 * tol, 0.2)
+    # A noisy tessellation moves one vertex on a long wall by a few tenths.
+    # An analytic mesh keeps the tighter limit. The deviation gate is unchanged.
+    from .segment import _analytic_mesh
+    lim = max(4.0 * tol, 0.2) if _analytic_mesh(mesh) else max(8.0 * tol, 0.45)
     for other in loops[1:]:
         if _polyline_distance(loops[0], other) > lim:
             return None
@@ -204,7 +207,6 @@ def _stable_outline(mesh, z0, z1, tol):
             return None
     # A clean tessellation keeps a round in the outline (a 0.02 mm chord).
     # Noise is allowed to move a vertex by about the tolerance.
-    from .segment import _analytic_mesh
     lim = 0.02 if _analytic_mesh(mesh) else max(tol, 0.05)
     return _simplify(loops[1], lim)
 

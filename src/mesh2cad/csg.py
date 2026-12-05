@@ -9,6 +9,10 @@ A part qualifies when every region is a plane, an axis-aligned cylinder, or a
 * either of those, plus round through-holes, counterbored through-holes
   (including one whose wall is only a partial ring of planes),
   blind holes, and a 45 degree chamfer on a hole mouth or a blind hole bottom;
+* a straight round boss on a flat top face perpendicular to Z. The face is
+  the top of one extrusion (``boss_N_d``, ``boss_N_h``, ``boss_N_x``,
+  ``boss_N_y``). A through-hole coaxial with that boss keeps ``hole_N_d``
+  and the cutter runs out the free end;
 * a planar clip where one face is tilted to all three axes (at most four);
 * a union of partial-depth extrusions, when the intersection above misses the
   mesh. Each extrusion has its own sketch and depth. A 45 degree chamfer on
@@ -46,7 +50,7 @@ from OCP.BOPAlgo import BOPAlgo_Builder
 from OCP.GeomAbs import GeomAbs_Line
 from OCP.GProp import GProp_GProps
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
-from OCP.TopAbs import TopAbs_FACE, TopAbs_IN, TopAbs_SOLID, TopAbs_WIRE
+from OCP.TopAbs import TopAbs_FACE, TopAbs_IN, TopAbs_ON, TopAbs_SOLID, TopAbs_WIRE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
@@ -62,7 +66,7 @@ from .parametric import (
     _snap, axis_point_expr, cadquery_axis_dir, openscad_axis_rotate,
 )
 from .report import deviation, shape_to_mesh, volume
-from .segment import _analytic_mesh, partial_arc_cylinders
+from .segment import Region, _analytic_mesh, partial_arc_cylinders
 
 # Outline axis of an extrusion: X stores (y, z), Y stores (x, z), Z stores (x, y).
 _OUTLINE_OF = {0: {1: 0, 2: 1}, 1: {0: 0, 2: 1}, 2: {0: 0, 1: 1}}
@@ -83,8 +87,13 @@ class _Cloud:
         self.vertices = np.asarray(vertices, float)
 
 
-def _refuse_surfaces(m, regions):
-    """Reject geometry this boolean cannot name. The message says which."""
+def _refuse_surfaces(m, regions, allow=()):
+    """Reject geometry this boolean cannot name. The message says which.
+
+    ``allow`` is a set of region ids already claimed as straight top bosses.
+    Any other outward cylinder is still refused.
+    """
+    allow = set(allow)
     if any(r.surface is None for r in regions):
         raise Unsupported("part has unfitted (faceted) regions")
     for r in regions:
@@ -102,6 +111,8 @@ def _refuse_surfaces(m, regions):
         if not isinstance(s, (Plane, Cylinder)):
             raise Unsupported(f"{s.kind} faces are not supported yet")
         if isinstance(s, Cylinder):
+            if id(r) in allow:
+                continue
             if _principal_axis(s.axis) is None:
                 raise Unsupported("curved surface whose axis is not aligned with X, Y or Z")
             if r.area < _min_area(m):
@@ -815,8 +826,18 @@ def _walls_of(regions, axis, skip):
     return _merge_walls(walls, 0.05)
 
 
-def _extent(m, axis, regions, skip, tol):
-    coords = m.vertices[:, axis]
+def _extent(m, axis, regions, skip, tol, planar_only=False):
+    if planar_only:
+        chunks = []
+        for region in regions:
+            if id(region) in skip or not isinstance(region.surface, Plane):
+                continue
+            idx = np.unique(m.faces[region.faces])
+            if len(idx):
+                chunks.append(m.vertices[idx, axis])
+        coords = np.concatenate(chunks) if chunks else m.vertices[:, axis]
+    else:
+        coords = m.vertices[:, axis]
     lo = float(coords.min())
     hi = float(coords.max())
     caps = _cap_coords(regions, axis, skip)
@@ -1149,7 +1170,7 @@ def _floor_cuts(m, regions, skip, tol):
     return [item["spec"] for item in found]
 
 
-def _silhouette(m, regions, axis, holes, skip, tol):
+def _silhouette(m, regions, axis, holes, skip, tol, planar_only=False):
     """Outer profile of the part looking along ``axis``, plus polygonal openings."""
     U, V = _PROFILE_AXES[axis]
     # Wall planes snap a noisy boundary back to the straight outline. The faces
@@ -1210,7 +1231,7 @@ def _silhouette(m, regions, axis, holes, skip, tol):
         ring = _nice_loop(_drop_collinear(ring, tol), tol)
         if len(ring) >= 3 and abs(_shoelace(ring)) > 1e-3:
             cutouts.append(ring)
-    origin, end = _extent(m, axis, regions, skip, tol)
+    origin, end = _extent(m, axis, regions, skip, tol, planar_only=planar_only)
     length = end - origin
     if length <= _eps(tol, 0.2):
         return None
@@ -1424,13 +1445,22 @@ def _positive_shape(spec):
     return _chamfer_wedges(shape, spec)
 
 
-def _solid(positives, cuts, holes, clips, mode="intersect", cones=None):
+def _solid(positives, cuts, holes, clips, mode="intersect", cones=None, bosses=None):
     if not positives:
         return None
     shape = _positive_shape(positives[0])
     for spec in positives[1:]:
         other = _positive_shape(spec)
         op = BRepAlgoAPI_Fuse(shape, other) if mode == "union" else BRepAlgoAPI_Common(shape, other)
+        op.Build()
+        shape = op.Shape()
+    for boss in bosses or []:
+        # Sunk by the same overlap the extrusions use, so the boss fuses
+        # with the face instead of sharing it. The free end stays put.
+        tool = _cylinder(
+            [boss["x"], boss["y"], float(boss["z"]) - _OVERLAP], 2,
+            float(boss["d"]) / 2.0, float(boss["h"]) + _OVERLAP)
+        op = BRepAlgoAPI_Fuse(shape, tool)
         op.Build()
         shape = op.Shape()
     for spec in cuts:
@@ -1446,6 +1476,9 @@ def _solid(positives, cuts, holes, clips, mode="intersect", cones=None):
             lo, hi = float(hole["span0"]), float(hole["span1"])
         else:
             lo, hi = _numeric_span(positives, ax)
+        if hole.get("through_boss") and bosses:
+            boss = bosses[int(hole["through_boss"]) - 1]
+            hi = max(float(hi), float(boss["z"]) + float(boss["h"]))
         if hi <= lo:
             continue
         for start, _ax, r1, r2, length in _hole_cutters(hole, lo, hi):
@@ -1689,8 +1722,12 @@ def _with_index(spec):
     return out
 
 
-def _try_stack(m, regions, holes, tol, samples):
-    """Partial-depth union. None when it cannot be built."""
+def _try_stack(m, regions, holes, tol, samples, source=None, candidates=()):
+    """Partial-depth union. None when it cannot be built.
+
+    ``m`` may have bosses peeled off. The score is against ``source``, with
+    those bosses fused back on when they sit on a top face.
+    """
     try:
         from .stack import extract_stack
         spec = extract_stack(m, regions, holes, tol)
@@ -1701,15 +1738,30 @@ def _try_stack(m, regions, holes, tol, samples):
     try:
         positives = [_with_index(p) for p in spec["positive"]]
         cuts = [_with_index(c) for c in spec["cuts"]]
-        shape = _solid(positives, cuts, spec["holes"], [], mode=spec.get("combine") or "union")
+        mode = spec.get("combine") or "union"
+        shape = _solid(positives, cuts, spec["holes"], [], mode=mode)
+        bosses = _apply_bosses(shape, positives, candidates, tol)
+        if bosses is None:
+            return None
+        linked = [dict(hole) for hole in spec["holes"]]
+        _link_boss_holes(linked, bosses, tol)
+        if bosses:
+            shape = _solid(positives, cuts, linked, [], mode=mode, bosses=bosses)
+            spec = dict(spec)
+            spec["holes"] = linked
+            spec["bosses"] = bosses
+    except Unsupported as exc:
+        if "partly outside the face" in str(exc):
+            raise
+        return None
     except Exception:
         return None
-    return _score(shape, m, tol, samples), spec
+    return _score(shape, source if source is not None else m, tol, samples), spec
 
 
 def _stack_result(spec, holes):
     del holes
-    return {
+    feats = {
         "csg": {
             "positive": spec["positive"],
             "cuts": spec["cuts"],
@@ -1718,6 +1770,9 @@ def _stack_result(spec, holes):
         },
         "holes": spec["holes"],
     }
+    if spec.get("bosses"):
+        feats["bosses"] = spec["bosses"]
+    return feats
 
 
 def _try_refine(m, regions, holes, specs, clips, use_clips, skip, tol, samples):
@@ -1809,17 +1864,308 @@ def _try_refine(m, regions, holes, specs, clips, use_clips, skip, tol, samples):
     return score, result
 
 
+def _z_top_boss_candidates(mesh, regions, tol):
+    """Straight outward Z cylinders that stand on a broad face and end on a disk.
+
+    Returns ``(candidates, skip_ids)``. The skip set is the cylinder and its
+    free-end disk, so the silhouette and the stack see the plate without the
+    boss. A bottom boss, a side boss, and a partial cylinder are not claimed
+    here: they stay in the mesh and ``_refuse_surfaces`` names them.
+    """
+    from .extrude import _absorbed_cap, _disk_cap, _eps, _outward_groups, _piled_end
+
+    cylinders = [r for r in regions if isinstance(r.surface, Cylinder)]
+    groups = _outward_groups(mesh, cylinders, tol, 2)
+    if not groups:
+        return [], set()
+    caps = [r for r in regions if isinstance(r.surface, Plane)]
+    gap = _eps(tol, 0.35)
+    candidates = []
+    skip = set()
+    for group in groups:
+        verts = np.vstack([
+            mesh.vertices[np.unique(mesh.faces[region.faces])] for region in group["regs"]
+        ])
+        z0 = float(verts[:, 2].min())
+        z1 = float(verts[:, 2].max())
+        z_lo = _piled_end(verts, -1, tol)
+        z_hi = _piled_end(verts, 1, tol)
+        if z_hi - z_lo <= gap:
+            continue
+        point = group["point"]
+        radius = float(group["radius"])
+        near_lo, near_hi = [], []
+        for cap in caps:
+            coord = _plane_coord(cap.surface, 2)
+            if abs(coord - z_lo) <= gap or abs(coord - z0) <= gap:
+                near_lo.append(cap)
+            if abs(coord - z_hi) <= gap or abs(coord - z1) <= gap:
+                near_hi.append(cap)
+        hi_disk = [cap for cap in near_hi if _disk_cap(mesh, cap, point, radius, tol)]
+        lo_disk = [cap for cap in near_lo if _disk_cap(mesh, cap, point, radius, tol)]
+        lo_ids = {id(cap) for cap in lo_disk}
+        lo_broad = [cap for cap in near_lo if id(cap) not in lo_ids]
+        flat_top = bool(hi_disk) or _absorbed_cap(verts, z_hi, point, radius, tol)
+        if not (lo_broad and flat_top):
+            continue
+        candidates.append({
+            "x": float(point[0]),
+            "y": float(point[1]),
+            "radius": radius,
+            "z": float(z_lo),
+            "z_free": float(z_hi),
+        })
+        for region in group["regs"]:
+            skip.add(id(region))
+        for cap in hi_disk:
+            skip.add(id(cap))
+    return candidates, skip
+
+
+def _drop_faces(mesh, regions, skip_ids):
+    """Mesh and regions with ``skip_ids`` removed, face indices remapped.
+
+    Unreferenced vertices are dropped, so a boss no longer stretches the bbox.
+    """
+    drop = set()
+    for region in regions:
+        if id(region) in skip_ids:
+            drop.update(int(i) for i in region.faces)
+    if not drop:
+        return mesh, list(regions), {id(region): id(region) for region in regions}
+    keep = [i for i in range(len(mesh.faces)) if i not in drop]
+    old_faces = mesh.faces[keep]
+    used = np.unique(old_faces.reshape(-1))
+    new_of = -np.ones(len(mesh.vertices), dtype=int)
+    new_of[used] = np.arange(len(used))
+    new_mesh = trimesh.Trimesh(mesh.vertices[used], new_of[old_faces], process=False)
+    face_of = {old: new for new, old in enumerate(keep)}
+    out = []
+    id_map = {}
+    for region in regions:
+        if id(region) in skip_ids:
+            continue
+        faces = [face_of[int(i)] for i in region.faces if int(i) in face_of]
+        if not faces:
+            continue
+        copied = Region(faces=np.asarray(faces, int), surface=region.surface, area=region.area)
+        out.append(copied)
+        id_map[id(region)] = id(copied)
+    return new_mesh, out, id_map
+
+
+def _point_in_outline(outline, x, y, slack) -> bool:
+    """Ray test, with points within ``slack`` of an edge counted inside."""
+    inside = False
+    j = len(outline) - 1
+    for i, point in enumerate(outline):
+        xi, yi = float(point[0]), float(point[1])
+        xj, yj = float(outline[j][0]), float(outline[j][1])
+        if (yi > y) != (yj > y):
+            cross = (xj - xi) * (y - yi) / ((yj - yi) or 1e-30) + xi
+            if x < cross:
+                inside = not inside
+        j = i
+    if inside or slack <= 0:
+        return inside
+    best = 1e9
+    j = len(outline) - 1
+    for i, point in enumerate(outline):
+        xi, yi = float(point[0]), float(point[1])
+        xj, yj = float(outline[j][0]), float(outline[j][1])
+        dx, dy = xj - xi, yj - yi
+        length2 = dx * dx + dy * dy
+        t = 0.0 if length2 <= 1e-18 else max(0.0, min(1.0, ((x - xi) * dx + (y - yi) * dy) / length2))
+        best = min(best, math.hypot(x - (xi + t * dx), y - (yi + t * dy)))
+        j = i
+    return best <= slack
+
+
+def _match_host(positives, candidate, gap):
+    """Index of the Z extrusion whose top is this boss's base, or None.
+
+    The centre has to lie in that outline. A circle that then leaves the
+    outline is reported by :func:`_seat`, not skipped here.
+    """
+    hits = []
+    x, y = float(candidate["x"]), float(candidate["y"])
+    for i, spec in enumerate(positives):
+        if spec.get("axis") != "Z":
+            continue
+        top = float(spec["origin"]) + float(spec["length"])
+        if abs(top - float(candidate["z"])) > gap:
+            continue
+        if _point_in_outline(spec["outline"], x, y, gap):
+            hits.append(i)
+    if not hits:
+        return None
+    if len(hits) == 1:
+        return hits[0]
+    return min(hits, key=lambda i: abs(_shoelace(positives[i]["outline"])))
+
+
+def _seat(shape, x, y, radius, z, tol, outline):
+    """``on`` when the circle lies on an exposed top face, ``over`` when it leaves it.
+
+    A sample that is empty both just below and just above the face, and that
+    still lies in the outline, is a hole through the boss. It does not count
+    as the circle leaving the face.
+    """
+    delta = min(0.35, max(3.0 * tol, 0.12))
+    slack = max(4.0 * tol, 0.2)
+    rad = max(float(radius) - slack, 0.05)
+    samples = [(float(x), float(y))]
+    for k in range(16):
+        ang = 2.0 * math.pi * k / 16.0
+        samples.append((float(x) + rad * math.cos(ang), float(y) + rad * math.sin(ang)))
+    try:
+        clf = BRepClass3d_SolidClassifier(_one_solid(shape))
+    except Exception:
+        return "miss"
+
+    def state_at(px, py, pz):
+        clf.Perform(gp_Pnt(float(px), float(py), float(pz)), 1e-6)
+        state = clf.State()
+        return state == TopAbs_IN or state == TopAbs_ON
+
+    on_face = off = hole = buried = 0
+    for sx, sy in samples:
+        below = state_at(sx, sy, float(z) - delta)
+        above = state_at(sx, sy, float(z) + delta)
+        if above and below:
+            buried += 1
+        elif below and not above:
+            on_face += 1
+        elif _point_in_outline(outline, sx, sy, slack):
+            hole += 1
+        else:
+            off += 1
+    if buried and not on_face:
+        return "miss"
+    if off:
+        return "over" if on_face else "miss"
+    if on_face:
+        return "on"
+    return "miss"
+
+
+def _apply_bosses(shape, positives, candidates, tol):
+    """Boss dicts for candidates that sit on ``shape``.
+
+    ``None`` when this solid does not expose the face, so another construction
+    can be tried. A circle that straddles a matching top face is refused.
+    """
+    if not candidates:
+        return []
+    if shape is None:
+        return None
+    gap = max(4.0 * tol, 0.25)
+    bosses = []
+    for candidate in candidates:
+        host = _match_host(positives, candidate, gap)
+        if host is None:
+            return None
+        top = float(positives[host]["origin"]) + float(positives[host]["length"])
+        seat = _seat(
+            shape, candidate["x"], candidate["y"], candidate["radius"], top, tol,
+            positives[host]["outline"],
+        )
+        if seat == "over":
+            raise Unsupported("a boss is partly outside the face it sits on")
+        if seat != "on":
+            return None
+        height = float(candidate["z_free"]) - top
+        if height <= max(2.0 * tol, 0.05):
+            return None
+        bosses.append({
+            "d": _nice(2.0 * candidate["radius"], tol),
+            "h": _nice(height, tol),
+            "x": _nice(candidate["x"], tol),
+            "y": _nice(candidate["y"], tol),
+            "z": float(top),
+            "host": int(host),
+        })
+    bosses.sort(key=lambda boss: (boss["x"], boss["y"], boss["d"]))
+    return bosses
+
+
+def _link_boss_holes(holes, bosses, tol):
+    """Mark a Z through-hole that leaves through the free end of one boss."""
+    if not bosses:
+        return
+    gap = max(4.0 * tol, 0.2)
+    for hole in holes:
+        if hole.get("axis") != "Z" or "depth" in hole:
+            continue
+        if "x" not in hole or "y" not in hole or hole.get("span1") is None:
+            continue
+        radius = float(hole["d"]) / 2.0
+        for index, boss in enumerate(bosses, 1):
+            dist = math.hypot(float(hole["x"]) - boss["x"], float(hole["y"]) - boss["y"])
+            if dist + radius > float(boss["d"]) / 2.0 + gap:
+                continue
+            top = float(boss["z"]) + float(boss["h"])
+            if float(hole["span1"]) < top - gap:
+                continue
+            hole["through_boss"] = index
+            break
+
+
+def _boss_z_expr(names, host: int) -> str:
+    nm = names[int(host)]
+    return f"({nm['origin']} + {nm['len']})"
+
+
+def _measure_feats(feats, candidates, tol, samples, source):
+    """Score ``feats`` against ``source``, fusing bosses that sit on a top face.
+
+    Returns ``(score, feats)``. The feats carry ``bosses`` and any hole that
+    leaves through one of them. ``(None, None)`` when the bosses do not sit.
+    """
+    csg = feats["csg"]
+    positives = [_with_index(p) for p in csg["positive"]]
+    cuts = [_with_index(c) for c in csg.get("cuts") or []]
+    holes = [dict(hole) for hole in feats.get("holes") or []]
+    clips = csg.get("clips") or []
+    mode = csg.get("combine") or "intersect"
+    cones = csg.get("cones")
+    try:
+        shape = _solid(positives, cuts, holes, clips, mode=mode, cones=cones)
+        bosses = _apply_bosses(shape, positives, candidates, tol)
+        if bosses is None:
+            return None, None
+        _link_boss_holes(holes, bosses, tol)
+        if bosses:
+            shape = _solid(positives, cuts, holes, clips, mode=mode, cones=cones, bosses=bosses)
+    except Unsupported as exc:
+        if "partly outside the face" in str(exc):
+            raise
+        return None, None
+    except Exception:
+        return None, None
+    out = dict(feats)
+    out["holes"] = holes
+    if bosses:
+        out["bosses"] = bosses
+    return _score(shape, source, tol, samples), out
+
+
 def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
     """Recognise a small boolean of extrusions. Raises :class:`Unsupported`."""
-    _refuse_surfaces(m, regions)
+    source = m
+    candidates, boss_skip = _z_top_boss_candidates(m, regions, tol)
+    _refuse_surfaces(m, regions, allow=boss_skip)
     holes, annuli = _holes(m, regions, tol)
+    if boss_skip:
+        m, regions, id_map = _drop_faces(m, regions, boss_skip)
+        annuli = {id_map[i] for i in annuli if i in id_map}
     clips, clip_ids = _clips(m, regions, tol)
     # Annulus faces would fill a counterbore. Clip faces stay: they are part of
     # the silhouette, and the half-space cut removes only the corner.
     skip = set(annuli)
     specs = {}
     for axis in range(3):
-        sil = _silhouette(m, regions, axis, holes, skip, tol)
+        sil = _silhouette(m, regions, axis, holes, skip, tol, planar_only=bool(candidates))
         if sil is not None:
             specs[axis] = _round_spec(sil, tol)
     if not specs:
@@ -1831,9 +2177,20 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
         positives = [specs[a] for a in axes if a in specs]
         try:
             shape = _solid(positives, cuts, holes, clips if use_clips else [])
+            bosses = _apply_bosses(shape, positives, candidates, tol)
+            if bosses is None:
+                return {"max_deviation": 1e9, "volume_error_pct": 1e9}
+            if bosses:
+                linked = [dict(hole) for hole in holes]
+                _link_boss_holes(linked, bosses, tol)
+                shape = _solid(positives, cuts, linked, clips if use_clips else [], bosses=bosses)
+        except Unsupported as exc:
+            if "partly outside the face" in str(exc):
+                raise
+            return {"max_deviation": 1e9, "volume_error_pct": 1e9}
         except Exception:
             return {"max_deviation": 1e9, "volume_error_pct": 1e9}
-        return _score(shape, m, tol, samples)
+        return _score(shape, source, tol, samples)
 
     axes = [a for a in (2, 0, 1) if a in specs]
     cache = {}
@@ -1937,7 +2294,7 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
             chosen, best = trial, got
             break
     if not _ok(best, tol):
-        stacked = _try_stack(m, regions, holes, tol, samples)
+        stacked = _try_stack(m, regions, holes, tol, samples, source=source, candidates=candidates)
         if stacked is not None:
             got, spec = stacked
             if _ok(got, tol):
@@ -1948,30 +2305,40 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
         refined = _try_refine(m, regions, holes, specs, clips, use_clips, skip, tol, samples)
         if refined is not None:
             got, result = refined
-            if _ok(got, tol):
+            if candidates:
+                measured, stamped = _measure_feats(result, candidates, tol, samples, source)
+                got, result = measured, stamped
+            if got is not None and _ok(got, tol):
                 return result
-            if got["max_deviation"] < best["max_deviation"]:
+            if got is not None and got["max_deviation"] < best["max_deviation"]:
                 best = got
     if not _ok(best, tol):
         # The outline is whatever the part looks like from one end. A section
         # that only exists for part of the length, and a gap thinner than the
         # stations above, are still missing. The sweep cuts those back.
-        from .sweep import try_sweep
-        swept = try_sweep(m, regions, tol)
-        if swept is not None:
-            got, result = swept
-            if _ok(got, tol):
-                return result
-            if got["max_deviation"] < best["max_deviation"]:
-                best = got
+        # A boss candidate keeps this off that path: the section distance on a
+        # boss mesh is expensive, and the boss is named on the solids above.
+        if not candidates:
+            from .sweep import try_sweep
+            swept = try_sweep(m, regions, tol)
+            if swept is not None:
+                got, result = swept
+                if _ok(got, tol):
+                    return result
+                if got["max_deviation"] < best["max_deviation"]:
+                    best = got
+        if candidates and best["max_deviation"] >= 1e8:
+            raise Unsupported("a boss on a combined extrusion is not supported yet")
         _fail(best, tol)
     chosen = shrink(chosen, cuts, use_clips)
     # confirm the reduced solid, not a lucky sample of a larger one
     final = score_of(chosen, cuts, use_clips)
     if not _ok(final, tol):
+        if candidates and final["max_deviation"] >= 1e8:
+            raise Unsupported("a boss on a combined extrusion is not supported yet")
         _fail(final, tol)
     positives = [_public(specs[a]) for a in (2, 0, 1) if a in chosen]
-    return {
+    feats = {
         "csg": {
             "positive": positives,
             "cuts": [_public(c) for c in cuts],
@@ -1979,6 +2346,14 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
         },
         "holes": holes,
     }
+    if not candidates:
+        return feats
+    _score_got, stamped = _measure_feats(feats, candidates, tol, samples, source)
+    if stamped is None or not _ok(_score_got, tol):
+        if candidates and (_score_got is None or _score_got["max_deviation"] >= 1e8):
+            raise Unsupported("a boss on a combined extrusion is not supported yet")
+        _fail(_score_got or final, tol)
+    return stamped
 
 
 def _names(positives):
@@ -2087,6 +2462,12 @@ def _param_rows(feats, tol):
                 numbers.append((f"{pre}_y", clip["y"], ""))
                 numbers.append((f"{pre}_z", clip["z"], ""))
                 numbers.append((f"{pre}_d", clip["d"], "plane: normal · point = d"))
+    for i, boss in enumerate(feats.get("bosses") or [], 1):
+        stem = names[int(boss["host"])]["stem"]
+        numbers.append((f"boss_{i}_d", boss["d"], "diameter"))
+        numbers.append((f"boss_{i}_h", boss["h"], f"height above {stem}"))
+        numbers.append((f"boss_{i}_x", boss["x"], ""))
+        numbers.append((f"boss_{i}_y", boss["y"], ""))
     for i, cut in enumerate(csg["cuts"], 1):
         plane, coords = _PLANE["XYZ".index(cut["axis"])]
         numbers.append((f"cut_{i}_len", cut["length"], f"length along {cut['axis']}"))
@@ -2119,7 +2500,8 @@ def _param_rows(feats, tol):
         if union and hole.get("span0") is not None:
             ax = hole["axis"].lower()
             numbers.append((f"{n}_{ax}0", hole["span0"], f"hole start along {hole['axis']}"))
-            numbers.append((f"{n}_{ax}1", hole["span1"], f"hole end along {hole['axis']}"))
+            if not hole.get("through_boss"):
+                numbers.append((f"{n}_{ax}1", hole["span1"], f"hole end along {hole['axis']}"))
     for i, cone in enumerate(csg.get("cones") or [], 1):
         n = f"cone_{i}"
         numbers.append((f"{n}_r0", cone["r0"], f"45 degree cone radius at the start, axis {cone['axis']}"))
@@ -2149,7 +2531,15 @@ def _grown_expr(origin: str, length: str, spec: dict, union: bool):
     return origin_s, length_s
 
 
-def _hole_limits(hole, index, positives, names, lang, union):
+def _hole_limits(hole, index, positives, names, lang, union, bosses=None):
+    if hole.get("through_boss") and bosses:
+        boss = bosses[int(hole["through_boss"]) - 1]
+        hi = f"({_boss_z_expr(names, boss['host'])} + boss_{int(hole['through_boss'])}_h)"
+        if union and hole.get("span0") is not None:
+            ax = hole["axis"].lower()
+            return f"hole_{index}_{ax}0", hi
+        lo, _hi = _span_expr(positives, names, "XYZ".index(hole["axis"]), lang)
+        return lo, hi
     if union and hole.get("span0") is not None:
         ax = hole["axis"].lower()
         return f"hole_{index}_{ax}0", f"hole_{index}_{ax}1"
@@ -2290,13 +2680,22 @@ def render_cadquery(feats: dict, tol: float = 0.01, source: str | None = None) -
         op = "union" if union else "intersect"
         for var in vars_[1:]:
             body.append(f"result = result.{op}({var})")
+    elif vars_ and vars_[0] != "result":
+        body.append(f"result = {vars_[0]}")
+    bosses = feats.get("bosses") or []
+    for i, boss in enumerate(bosses, 1):
+        z = _boss_z_expr(names, boss["host"])
+        body.append(
+            f"result = result.union(cq.Workplane(\"XY\", origin=(boss_{i}_x, boss_{i}_y, {z} - {_OVERLAP}))"
+            f".circle(boss_{i}_d / 2).extrude(boss_{i}_h + {_OVERLAP}))"
+        )
     for i, cut in enumerate(csg["cuts"], 1):
         body += _cq_extrude(f"cut_{i}_solid", cut["axis"], f"cut_{i}_0", f"cut_{i}_len",
                             f"cut_{i}", cut.get("cutouts") or [], f"cut_{i}_cutout", overlap=True)
         body.append(f"result = result.cut(cut_{i}_solid)")
     for i, hole in enumerate(feats.get("holes") or [], 1):
         n = f"hole_{i}"
-        lo, hi = _hole_limits(hole, i, positives, names, "cadquery", union)
+        lo, hi = _hole_limits(hole, i, positives, names, "cadquery", union, bosses)
         body.extend(_cq_hole(n, hole, lo, hi))
     for i, _cone in enumerate(csg.get("cones") or [], 1):
         n = f"cone_{i}"
@@ -2487,6 +2886,8 @@ def render_openscad(feats: dict, tol: float = 0.01, source: str | None = None) -
     current = None
 
     def section(name: str) -> str:
+        if name.startswith("boss_"):
+            return "Bosses"
         if name.startswith("cut_"):
             return "Cuts"
         if name.startswith("cone_"):
@@ -2520,6 +2921,8 @@ def render_openscad(feats: dict, tol: float = 0.01, source: str | None = None) -
         if note:
             lines.append(f"// {note}")
         line = f"{name.ljust(width)} = {value!r};"
+        if note.startswith("height above "):
+            line += f" // {note}"
         slider = ""
         if name.endswith("_cbore_d"):
             stem = name[: -len("_cbore_d")]
@@ -2566,6 +2969,17 @@ def render_openscad(feats: dict, tol: float = 0.01, source: str | None = None) -
     else:
         op = "union" if union else "intersection"
         positive = f"{op}() {{\n" + "\n".join(_indent(p, 1) for p in pieces) + "\n}"
+    bosses = feats.get("bosses") or []
+    if bosses:
+        boss_bits = []
+        for i, boss in enumerate(bosses, 1):
+            z = _boss_z_expr(names, boss["host"])
+            boss_bits.append(
+                f"translate([boss_{i}_x, boss_{i}_y, {z} - {_OVERLAP}])\n"
+                f"  cylinder(h=boss_{i}_h + {_OVERLAP}, d=boss_{i}_d);"
+            )
+        positive = "union() {\n" + _indent(positive, 1) + "\n" + "\n".join(
+            _indent(bit, 1) for bit in boss_bits) + "\n}"
     sub = []
     for i, cut in enumerate(csg["cuts"], 1):
         sub.append(_scad_placed(cut["axis"], f"cut_{i}_0", f"cut_{i}_len",
@@ -2573,7 +2987,7 @@ def render_openscad(feats: dict, tol: float = 0.01, source: str | None = None) -
                                 overlap=True))
     for i, hole in enumerate(feats.get("holes") or [], 1):
         n = f"hole_{i}"
-        lo, hi = _hole_limits(hole, i, positives, names, "openscad", union)
+        lo, hi = _hole_limits(hole, i, positives, names, "openscad", union, bosses)
         sub.extend(_scad_hole_pieces(n, hole, lo, hi))
     for i, cone in enumerate(csg.get("cones") or [], 1):
         sub.append(_scad_cone_at(cone["axis"], f"cone_{i}"))
