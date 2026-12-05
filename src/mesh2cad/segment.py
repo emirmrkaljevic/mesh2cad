@@ -539,9 +539,19 @@ def _claim_fillets(m, sm, nb, keep, leftover, tol):
         sph = fit_sphere(cens, sm.face_normals[comp])
         if sph is not None and float(np.percentile(sph.distance(pts), 90)) <= 0.75 * max(err2, 1e-9):
             continue
-        cone = fit_cone(cens, sm.face_normals[comp])
-        if cone is not None and float(np.percentile(cone.distance(pts), 90)) <= 0.75 * max(err2, 1e-9):
-            continue
+        # A drafted corner is a cone, and the free cylinder is only a tilted
+        # compromise. A constant-radius fillet is already that cylinder:
+        # fit_cone declines, or the refined cone does not win by a clear margin.
+        cone = fit_cone(cens, m.face_normals[comp])
+        if cone is None:
+            cone = fit_cone(cens, sm.face_normals[comp])
+        if cone is not None:
+            cone = refine_cone(cone, pts)
+            cerr = float(np.percentile(cone.distance(pts), 90))
+            if (math.degrees(float(cone.half_angle)) >= 2.0
+                    and cerr <= 0.5 * max(err2, 1e-9)
+                    and err2 - cerr > max(4.0 * tol, 0.02)):
+                continue
         claimed[comp] = True
         extra.append(Region(comp, snapped, float(area[comp].sum())))
     if not claimed.any():

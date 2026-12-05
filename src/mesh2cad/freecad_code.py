@@ -21,7 +21,12 @@ or hole (``boss_N_fillet``, ``hole_N_rim_r``, ``hole_N_bot_rim_r``,
 ``hole_N_floor_r``). Vertical corners of a Z extrusion that share one
 radius are ``makeFillet(outline_fillet_r, ...)`` on the edges parallel to Z.
 A drafted Z extrusion is a loft from the bottom outline to that outline
-offset inward by ``extrude_len * tan(extrude_draft)``.
+offset inward by ``extrude_len * tan(extrude_draft)``. When that extrusion
+also has rounded vertical corners, ``outline_fillet_r`` is the radius at the
+bottom and the loft runs between the rounded bottom and the rounded top. A
+convex corner at the top has radius
+``outline_fillet_r - extrude_len * tan(extrude_draft)`` and a concave corner
+has ``outline_fillet_r + extrude_len * tan(extrude_draft)``.
 A part that is a few extrusions (their
 intersection, a union of partial-depth extrusions, or one minus cuts along
 the other axes, plus a counterbored hole or a planar clip) is the same
@@ -558,17 +563,129 @@ def _drafted(pts, z0, height, angle):
 '''.strip("\n")
 
 
+_DRAFT_FILLET_FN = '''
+def _offset_outline(pts, dist):
+    """Inset a closed outline. Positive dist moves every edge inward."""
+    pts = [(float(p[0]), float(p[1])) for p in pts]
+    area = 0.0
+    for i, (x, y) in enumerate(pts):
+        x2, y2 = pts[(i + 1) % len(pts)]
+        area += x * y2 - x2 * y
+    if area < 0.0:
+        pts = list(reversed(pts))
+    out = []
+    n = len(pts)
+    for i in range(n):
+        ax, ay = pts[(i - 1) % n]
+        bx, by = pts[i]
+        cx, cy = pts[(i + 1) % n]
+        d1x, d1y = bx - ax, by - ay
+        d2x, d2y = cx - bx, cy - by
+        n1 = math.hypot(d1x, d1y)
+        n2 = math.hypot(d2x, d2y)
+        p1x = bx + dist * (-d1y / n1)
+        p1y = by + dist * (d1x / n1)
+        p2x = bx + dist * (-d2y / n2)
+        p2y = by + dist * (d2x / n2)
+        det = d1x * d2y - d1y * d2x
+        t = ((p2x - p1x) * d2y - (p2y - p1y) * d2x) / det
+        out.append((p1x + t * d1x, p1y + t * d1y))
+    return out
+
+
+def _corner_frame(prev, corner, nxt, radius):
+    """Tangent points, centre, and signed turn of one filleted corner."""
+    din = (corner[0] - prev[0], corner[1] - prev[1])
+    dout = (nxt[0] - corner[0], nxt[1] - corner[1])
+    lin = math.hypot(din[0], din[1])
+    lout = math.hypot(dout[0], dout[1])
+    din = (din[0] / lin, din[1] / lin)
+    dout = (dout[0] / lout, dout[1] / lout)
+    cross = din[0] * dout[1] - din[1] * dout[0]
+    dot = max(-1.0, min(1.0, din[0] * dout[0] + din[1] * dout[1]))
+    theta = math.atan2(cross, dot)
+    half = abs(theta) / 2.0
+    bis = (-din[1] - dout[1], din[0] + dout[0])
+    bl = math.hypot(bis[0], bis[1])
+    sign = 1.0 if theta > 0.0 else -1.0
+    ux, uy = sign * bis[0] / bl, sign * bis[1] / bl
+    centre = radius / math.sin(half)
+    tang = radius / math.tan(half)
+    t0 = (corner[0] - din[0] * tang, corner[1] - din[1] * tang)
+    t1 = (corner[0] + dout[0] * tang, corner[1] + dout[1] * tang)
+    return t0, t1, (corner[0] + centre * ux, corner[1] + centre * uy), theta
+
+
+def _end_radii(pts, radius, dist):
+    """Convex corners shrink by dist. Concave corners grow by dist."""
+    radii = []
+    n = len(pts)
+    for i in range(n):
+        _t0, _t1, _center, theta = _corner_frame(pts[i - 1], pts[i], pts[(i + 1) % n], radius)
+        radii.append(radius - dist if theta > 0.0 else radius + dist)
+    return radii
+
+
+def _fillet_wire(pts, radii, z):
+    """Closed wire. Each corner is an arc of radii[i]."""
+    pts = [(float(p[0]), float(p[1])) for p in pts]
+    radii = [float(r) for r in radii]
+    area = 0.0
+    for i, (x, y) in enumerate(pts):
+        x2, y2 = pts[(i + 1) % len(pts)]
+        area += x * y2 - x2 * y
+    if area < 0.0:
+        pts = list(reversed(pts))
+        radii = list(reversed(radii))
+    n = len(pts)
+    frames = [_corner_frame(pts[i - 1], pts[i], pts[(i + 1) % n], radii[i]) for i in range(n)]
+    edges = []
+    for i in range(n):
+        t0, t1, center, theta = frames[i]
+        prev_t1 = frames[i - 1][1]
+        if math.hypot(prev_t1[0] - t0[0], prev_t1[1] - t0[1]) > 1e-6:
+            edges.append(Part.makeLine(
+                App.Vector(prev_t1[0], prev_t1[1], z), App.Vector(t0[0], t0[1], z)))
+        a0 = math.atan2(t0[1] - center[1], t0[0] - center[0])
+        mid_a = a0 + theta / 2.0
+        mid = (center[0] + radii[i] * math.cos(mid_a), center[1] + radii[i] * math.sin(mid_a))
+        edges.append(Part.Arc(
+            App.Vector(t0[0], t0[1], z),
+            App.Vector(mid[0], mid[1], z),
+            App.Vector(t1[0], t1[1], z)).toShape())
+    return Part.Wire(edges)
+
+
+def _drafted_fillet(pts, radius, z0, height, angle):
+    """Loft the rounded bottom outline to the rounded top.
+
+    ``radius`` is the corner radius at the bottom. The top outline is the
+    bottom outline offset inward by ``height * tan(angle)``. A convex corner
+    at the top has radius ``radius - dist`` and a concave corner has
+    ``radius + dist``.
+    """
+    dist = height * math.tan(math.radians(angle))
+    top = _offset_outline(pts, dist)
+    bottom = _fillet_wire(pts, [radius] * len(pts), z0)
+    upper = _fillet_wire(top, _end_radii(top, radius, dist), z0 + height)
+    return Part.makeLoft([bottom, upper], True, True)
+'''.strip("\n")
+
+
 def _render_profile(feats: dict, tol: float, source: str | None) -> str:
     pr = feats["profile"]
     numbers = profile_parameters(feats, tol)
     lists = profile_point_lists(feats)
     origin, length = "extrude_0", "extrude_len"
     drafted = pr.get("draft") is not None and pr["axis"] == "Z"
-    if drafted:
+    drafted_fillet = drafted and pr.get("fillet_r")
+    if drafted_fillet:
+        body = ["result = _drafted_fillet(outline, outline_fillet_r, extrude_0, extrude_len, extrude_draft)"]
+    elif drafted:
         body = ["result = _drafted(outline, extrude_0, extrude_len, extrude_draft)"]
     else:
         body = [f'result = _extrude(outline, "{pr["axis"]}", {origin}, {length})']
-    if pr.get("fillet_r"):
+    if pr.get("fillet_r") and not drafted:
         body.extend(_fillet_lines("outline_fillet_r"))
     for i in range(1, len(pr["cutouts"]) + 1):
         body.append(
@@ -620,7 +737,12 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
             height, start, length, r1, r2 = csk
             body.append(f"{n}_csk_h = {height}")
             body.append(f"result = result.cut({_cone(n, hole, r1, r2, start, length)})")
-    helpers = [_DRAFT_FN if drafted else _EXTRUDE_FN]
+    if drafted_fillet:
+        helpers = [_DRAFT_FILLET_FN]
+    elif drafted:
+        helpers = [_DRAFT_FN]
+    else:
+        helpers = [_EXTRUDE_FN]
     if not drafted and profile_has_side_boss(feats):
         helpers.append(SIDE_WALL_PY)
     if profile_has_side_through_hole(feats):
