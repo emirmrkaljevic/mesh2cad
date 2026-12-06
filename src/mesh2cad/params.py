@@ -581,6 +581,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
             continue
         _check_scalar(name, value, param.kind, scalars)
     _check_features(scalars)
+    _check_boss_blind_depth(script, scalars)
     _check_outline_fillet(script, scalars)
     _check_extrude_draft(script, scalars)
     solids, mode = _solids(script, scalars)
@@ -737,6 +738,28 @@ def _check_features(scalars: dict[str, float]) -> None:
                     f"{name}={format_number(value)} is at least the base thickness "
                     f"({format_number(thick)} mm)"
                 )
+
+
+def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
+    """A blind hole from a boss free end has to stop short of the far face."""
+    notes = script.notes()
+    for name, value in scalars.items():
+        if re.fullmatch(r"hole_(\d+)_depth", name) is None:
+            continue
+        found = re.search(r"free end of boss_(\d+)", notes.get(name, ""))
+        if not found:
+            continue
+        idx = found.group(1)
+        height = scalars.get(f"boss_{idx}_h")
+        length = scalars.get("extrude_len")
+        if height is None or length is None:
+            continue
+        limit = float(height) + float(length)
+        if float(value) >= limit - 1e-9:
+            raise GeometryError(
+                f"{name}={format_number(value)} breaks through the plate "
+                f"(boss_{idx}_h + extrude_len is {format_number(limit)} mm)"
+            )
 
 
 def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:

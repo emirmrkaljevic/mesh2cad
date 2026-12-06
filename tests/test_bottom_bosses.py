@@ -288,11 +288,24 @@ def test_hole_through_the_plate_only_under_a_bottom_boss_is_refused():
     assert "a hole meets a boss but does not pass through it" in _refuse(solid)
 
 
-def test_hole_that_stops_inside_a_bottom_boss_is_refused():
-    """The hole leaves the free end and stops inside the foot."""
+def test_hole_that_stops_inside_a_bottom_boss():
+    """The hole leaves the free end and stops inside the foot.
+
+    The cutter starts 2 mm below the free end, so the wall in the mesh runs
+    from z=-8 to z=-4. ``hole_1_depth`` is 4, measured from that free end.
+    """
     plate = _l().union(cq.Workplane().add(_bottom(6.0, 8.0, 10.0, 9.0)))
     hole = cq.Solid.makeCylinder(2.0, 6.0, cq.Vector(10.0, 9.0, -10.0), cq.Vector(0, 0, 1))
-    assert "a hole that stops inside a boss is not supported yet" in _refuse(plate.cut(cq.Workplane().add(hole)))
+    ref = to_mesh(plate.cut(cq.Workplane().add(hole)))
+    res = convert_mesh(ref, tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= max(4 * res.tol, 0.1)
+    assert q["volume_error_pct"] <= 1.0
+    params = _params(code)
+    assert params["hole_1_d"] == pytest.approx(4.0, abs=0.05)
+    assert params["hole_1_depth"] == pytest.approx(4.0, abs=0.05)
+    assert params["boss_1_side"] == -1.0
+    assert "hole_1_depth" in code
 
 
 def test_top_and_bottom_boss_on_one_outline():
