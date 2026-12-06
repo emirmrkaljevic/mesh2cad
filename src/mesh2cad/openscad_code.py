@@ -54,8 +54,9 @@ from pathlib import Path
 import trimesh
 
 from .extrude import (SIDE_FAR_SCAD, SIDE_WALL_SCAD, boss_base_z, boss_frustum_ends,
-                      cap_triangles, outline_fillet_limit, profile_cbore_cutter,
-                      profile_csk_exprs, profile_cutter, profile_has_side_boss,
+                      cap_triangles, outline_fillet_limit, profile_blind_cutter,
+                      profile_cbore_cutter, profile_csk_exprs, profile_cutter,
+                      profile_has_side_boss,
                       profile_has_side_through_hole, profile_parameters,
                       profile_point_lists, side_boss_hole_cut, side_boss_solid)
 from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parameters,
@@ -608,6 +609,12 @@ def _profile_param_lines(feats: dict, tol: float) -> list[str]:
                     slider = _slider(30.0, 150.0, 1.0, value)
                 else:
                     slider = ""
+            elif name.endswith("_depth"):
+                found = re.search(r"boss_(\d+)", note)
+                limit = float(feats["profile"]["length"])
+                if found:
+                    limit += float(by_name.get(f"boss_{found.group(1)}_h", 0.0))
+                slider = _slider(0.2, max(limit - 0.1, value), 0.1, value, floor_hi=True)
             elif name.endswith("_d"):
                 slider = _slider(0.2, face, 0.1, value)
             else:
@@ -818,7 +825,10 @@ def _profile_model(feats: dict) -> list[str]:
     heights = []
     for i, hole in enumerate(feats["holes"], 1):
         n = f"hole_{i}"
-        start, length = profile_cutter(hole, "openscad")
+        if hole.get("blind_boss"):
+            start, length = profile_blind_cutter(hole, n, "openscad")
+        else:
+            start, length = profile_cutter(hole, "openscad")
         holes.append(_side_cylinder(n, hole, f"{n}_d", start, length))
         if "cbore_d" in hole:
             c0, clen = profile_cbore_cutter(hole, n, "openscad")

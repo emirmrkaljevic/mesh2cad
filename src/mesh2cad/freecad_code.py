@@ -54,7 +54,8 @@ import trimesh
 from .csg import (_OVERLAP, _boss_z_expr, _fmt_py, _grown_expr, _hole_limits, _names,
                     _param_rows)
 from .extrude import (SIDE_FAR_PY, SIDE_WALL_PY, boss_base_z, boss_frustum_ends,
-                      profile_cbore_cutter, profile_csk_exprs, profile_cutter,
+                      profile_blind_cutter, profile_cbore_cutter, profile_csk_exprs,
+                      profile_cutter,
                       profile_has_side_boss, profile_has_side_through_hole,
                       profile_parameters, profile_point_lists, side_boss_hole_cut,
                       side_boss_solid)
@@ -726,7 +727,10 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
             )
     for i, hole in enumerate(feats["holes"], 1):
         n = f"hole_{i}"
-        start, hlen = profile_cutter(hole, "cadquery")
+        if hole.get("blind_boss"):
+            start, hlen = profile_blind_cutter(hole, n, "cadquery")
+        else:
+            start, hlen = profile_cutter(hole, "cadquery")
         body.append(f"result = result.cut({_cylinder(n, hole, f'{n}_d / 2', start, hlen)})")
         if "cbore_d" in hole:
             c0, clen = profile_cbore_cutter(hole, n, "cadquery")
