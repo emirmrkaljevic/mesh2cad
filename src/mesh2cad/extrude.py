@@ -24,7 +24,10 @@ the smaller end. A cone frustum whose
 axis is Z, standing on the top face or hanging from the bottom face, and
 ending on a plane perpendicular to Z, adds ``boss_N_top_d`` (the free end).
 ``boss_N_d`` stays the diameter at the face. A straight boss does not grow
-``boss_N_top_d``.
+``boss_N_top_d``. A flat-bottom hole whose circle lies inside one of those
+bosses, opening on the free end, keeps ``hole_N_d`` and adds
+``hole_N_depth``, measured from that end. The floor may sit inside the boss
+or inside the plate. A cone on that floor stays refused.
 When every
 vertical corner of a Z extrusion, convex and concave, shares one radius, that
 radius is ``outline_fillet_r`` and ``outline`` stays the sharp polygon the
@@ -1059,6 +1062,18 @@ def _absorbed_cap(verts, z_end: float, point, radius: float, tol: float) -> bool
     return float(np.percentile(rho, 90)) <= float(radius) + _eps(tol, 0.5)
 
 
+def _drop_interior_disks(mesh, caps, drop, point, radius, z_lo, z_hi, gap, tol, skip) -> None:
+    """A hole floor inside a boss is a disk. It is not an end of the extrusion."""
+    for cap in caps:
+        if id(cap) in skip:
+            continue
+        coord = _plane_coord(cap.surface, 2)
+        if (float(z_lo) + gap < coord < float(z_hi) - gap
+                and _disk_cap(mesh, cap, point, radius, tol)):
+            drop.append(cap)
+            skip.add(id(cap))
+
+
 def _disk_cap(mesh, region, point, radius, tol) -> bool:
     """A Z cap whose vertices stay inside one cylinder (a boss end, or an annulus)."""
     if not isinstance(region.surface, Plane):
@@ -1837,6 +1852,10 @@ def _z_boss_plan(mesh, caps, cylinders, tol):
                 "side": 1,
             })
             drop.extend(hi_disk)
+            # A floor between the plate and the free end would otherwise become
+            # the extrusion's top face.
+            skip = {id(cap) for cap in (*hi_disk, *lo_disk, *lo_broad)}
+            _drop_interior_disks(mesh, caps, drop, point, radius, z_lo, z_hi, gap, tol, skip)
             continue
         # A broad face above the cylinder is the plate bottom. The free end is
         # the disk below it, or the vertices piled there when that disk was
@@ -2006,6 +2025,10 @@ def _z_cone_boss_plan(mesh, caps, regions, tol):
             })
             drop.extend(hi_disk)
             used.update(id(region) for region in group["regs"])
+            skip = {id(cap) for cap in (*hi_disk, *lo_disk, *lo_broad)}
+            _drop_interior_disks(
+                mesh, caps, drop, center_lo, max(float(r_lo), float(r_hi)),
+                z_lo, z_hi, gap, tol, skip)
             continue
         # A broad face above the cone is the plate bottom. The free end is the
         # disk below it, or the vertices piled there when that disk was merged
@@ -2272,23 +2295,140 @@ def _top_bosses(mesh, outward_regs, tol, axis, origin, length, outline, cutouts,
     return bosses
 
 
-def _hole_through_boss(segs, point, bosses, origin, length, gap):
-    """1-based boss index when ``segs`` is a hole that comes out that boss.
+def _z_boss_free(boss, origin, length) -> tuple[float, bool]:
+    """``(free_z, opens_high)`` of a Z boss.
 
-    A top boss is entered from the plate bottom and left at the free end. A
-    bottom boss is entered at the free end and left at the plate top. None
-    when the hole does not run past the extrusion. A hole that meets a boss
-    and does not come out the far end is refused.
+    ``opens_high`` is true when the free end is the high Z, a top boss.
     """
-    if not bosses or len(segs) != 1 or getattr(segs[0], "kind", "cylinder") != "cylinder":
+    height = float(boss["h"])
+    if boss.get("from", 1) < 0:
+        return float(origin) - height, False
+    return float(origin + length) + height, True
+
+
+def _wall_center(mesh, regs, axis, point):
+    """Median of the wall vertices, in the plane perpendicular to ``axis``.
+
+    The fitted axis of a noisy cylinder can sit just past the rounding step,
+    so the named centre moves by a tenth and the hole wall misses the gate.
+    The median of the vertices stays on the wall.
+    """
+    if not regs:
+        return np.asarray(point, float)
+    verts = np.vstack([
+        mesh.vertices[np.unique(mesh.faces[region.faces])] for region in regs
+    ])
+    if len(verts) < 12:
+        return np.asarray(point, float)
+    center = np.asarray(point, float).copy()
+    for i in range(3):
+        if i != axis:
+            center[i] = float(np.median(verts[:, i]))
+    return center
+
+
+def _remeasure_cylinder(mesh, regs, seg, axis, tol):
+    """Piled ends of one cylinder, before they are snapped onto a cap.
+
+    A blind floor is often absorbed into the wall. The furthest vertex then
+    sits past the floor, and the median of the pile is the end. The caller
+    snaps the open end onto the free-end cap. The floor is left on that
+    median unless a plane is already within a tight band: a noisy floor disk
+    can sit further off than the wall does.
+    """
+    if mesh is None or not regs:
+        return None
+    trial = [Segment("cylinder", float(seg.za), float(seg.zb), float(seg.ra), float(seg.rb))]
+    _retarget_hole_ends(mesh, regs, trial, axis, tol)
+    za, zb = float(trial[0].za), float(trial[0].zb)
+    if zb <= za + 1e-6:
+        return None
+    return za, zb
+
+
+def _narrows_inward(cone, opens_high: bool, gap: float) -> bool:
+    """True when the cone gets smaller away from the opening."""
+    low, high = float(cone.ra), float(cone.rb)
+    if opens_high:
+        return low + gap < high
+    return high + gap < low
+
+
+def _drill_point_on_boss(segs, point, bosses, origin, length, gap) -> bool:
+    """A cone closes the inner end of a hole that opens on a boss free end.
+
+    A countersink is the other way around: the cone is the mouth, and the
+    cylinder continues inward. That stays on the countersink path.
+    """
+    cones = [seg for seg in segs if getattr(seg, "kind", "cylinder") == "cone"]
+    cylinders = [seg for seg in segs if getattr(seg, "kind", "cylinder") == "cylinder"]
+    if not cones or len(cylinders) > 1 or not bosses:
+        return False
+    radius = max(float(seg.ra) for seg in (cylinders or cones))
+    host, kind = _boss_host((float(point[0]), float(point[1])), radius, bosses, gap)
+    if kind != "inside":
+        return False
+    free, opens_high = _z_boss_free(bosses[host], origin, length)
+    for cone in cones:
+        if not _narrows_inward(cone, opens_high, gap):
+            continue
+        wide_z = float(cone.zb if opens_high else cone.za)
+        wide_r = max(float(cone.ra), float(cone.rb))
+        if not cylinders:
+            tip_z = float(cone.za if opens_high else cone.zb)
+            if abs(wide_z - free) <= gap and abs(tip_z - free) > gap:
+                return True
+            continue
+        wall = cylinders[0]
+        mouth = float(wall.zb if opens_high else wall.za)
+        inner = float(wall.za if opens_high else wall.zb)
+        if abs(mouth - free) > gap or abs(wide_z - inner) > gap:
+            continue
+        if abs(wide_r - float(wall.ra)) <= gap:
+            return True
+    return False
+
+
+def _blind_from_free_end(za, zb, free, opens_high, origin, top, gap):
+    """Depth from the free end, or None when this span is not that hole.
+
+    The floor stays short of the far face of the plate.
+    """
+    if zb <= za + gap:
+        return None
+    if opens_high:
+        if abs(zb - free) <= gap and za > float(origin) + gap:
+            return free - za
+        return None
+    if abs(za - free) <= gap and zb < top - gap:
+        return zb - free
+    return None
+
+
+def _hole_in_z_boss(segs, point, bosses, origin, length, gap, mesh=None, regs=(),
+                    planes=(), axis=2, tol=0.01):
+    """A Z hole that belongs to one boss, or None when it misses every boss.
+
+    ``{"kind": "through", "boss": n}`` comes out the far end. ``{"kind":
+    "blind", ...}`` opens on the free end and stops inside the boss or inside
+    the plate. ``boss`` is 1-based. A hole that enters from the plate bottom
+    and stops inside a top boss stays refused. A cone on the inner end of a
+    free-end hole is a drill point and stays refused.
+    """
+    if not bosses or not segs:
+        return None
+    if _drill_point_on_boss(segs, point, bosses, origin, length, gap):
+        raise Unsupported("a drill point on a blind hole is not supported yet")
+    if len(segs) != 1 or getattr(segs[0], "kind", "cylinder") != "cylinder":
         return None
     seg = segs[0]
     top = float(origin + length)
     za, zb = float(seg.za), float(seg.zb)
     xy = (float(point[0]), float(point[1]))
+    radius = float(seg.ra)
     # Top boss: the wall starts on the plate bottom and leaves through the free end.
     if abs(za - float(origin)) <= gap and zb > top + gap:
-        host, kind = _boss_host(xy, float(seg.ra), bosses, gap)
+        host, kind = _boss_host(xy, radius, bosses, gap)
         if kind == "clear":
             return None
         if kind != "inside":
@@ -2296,10 +2436,9 @@ def _hole_through_boss(segs, point, bosses, origin, length, gap):
         if bosses[host].get("from", 1) < 0:
             raise Unsupported("a hole meets a boss but does not pass through it")
         if abs(zb - (top + float(bosses[host]["h"]))) <= gap:
-            return host + 1
+            return {"kind": "through", "boss": host + 1}
         raise Unsupported("a hole that stops inside a boss is not supported yet")
-    # Bottom boss: the wall starts on the free end and leaves through the plate top.
-    host, kind = _boss_host(xy, float(seg.ra), bosses, gap)
+    host, kind = _boss_host(xy, radius, bosses, gap)
     if kind == "clear":
         return None
     if kind != "inside":
@@ -2307,12 +2446,35 @@ def _hole_through_boss(segs, point, bosses, origin, length, gap):
             raise Unsupported("a hole meets a boss but does not pass through it")
         return None
     boss = bosses[host]
-    if boss.get("from", 1) >= 0:
-        return None
-    free = float(origin) - float(boss["h"])
-    if abs(za - free) <= gap and abs(zb - top) <= gap:
-        return host + 1
-    if za < float(origin) - gap or zb > top + gap:
+    free, opens_high = _z_boss_free(boss, origin, length)
+    if not opens_high and abs(za - free) <= gap and abs(zb - top) <= gap:
+        return {"kind": "through", "boss": host + 1}
+    measured = _remeasure_cylinder(mesh, regs, seg, axis, tol)
+    spans = []
+    if measured is not None:
+        mza, mzb = measured
+        # Loose snap on the mouth, tight snap on the floor. See _remeasure_cylinder.
+        floor_gap = max(2.0 * float(tol), 0.08)
+        if opens_high:
+            mzb = _snap(mzb, planes, gap)
+            mza = _snap(mza, planes, floor_gap)
+        else:
+            mza = _snap(mza, planes, gap)
+            mzb = _snap(mzb, planes, floor_gap)
+        spans.append((mza, mzb))
+    spans.append((za, zb))
+    for mza, mzb in spans:
+        depth = _blind_from_free_end(mza, mzb, free, opens_high, origin, top, gap)
+        if depth is None or depth <= gap:
+            continue
+        return {
+            "kind": "blind",
+            "boss": host + 1,
+            "depth": float(depth),
+            "from": 1 if opens_high else -1,
+            "d": 2.0 * radius,
+        }
+    if not opens_high and (za < float(origin) - gap or zb > top + gap):
         raise Unsupported("a hole that stops inside a boss is not supported yet")
     return None
 
@@ -2572,7 +2734,11 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
     A Z extrusion may also carry a countersunk through-hole along Z. A hole
     that continues through one boss is the same through-hole. On a top boss
     the cutter is longer by that height. On a bottom boss it also starts
-    lower by that height.     A hole that meets a boss and stops short is refused.
+    lower by that height. A flat blind hole that opens on the free end of a
+    top or bottom boss keeps ``hole_N_d`` and adds ``hole_N_depth``, measured
+    from that end. The floor may sit inside the boss or inside the plate. A
+    hole that enters from the plate bottom and stops inside a top boss is
+    refused. A cone on the inner end is a drill point and is refused.
     A round hole coaxial with a side boss, opening on the end face, is
     ``boss_N_hole_d``. ``boss_N_hole_depth`` is the blind depth from that
     face. A through hole has no depth: it leaves through the far side of the
@@ -2689,12 +2855,15 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
             uv = (float(pt @ U), float(pt @ V))
             if not _inside_profile(uv, outline, cutouts):
                 raise Unsupported("hole is outside the extruded outline")
-            through = _hole_through_boss(segs, pt, bosses, origin, length, gap)
+            boss_hole = _hole_in_z_boss(
+                segs, pt, bosses, origin, length, gap, m, g["regs"], plane_coords[ax], ax, tol)
             stepped = _plain_or_counterbore(segs, origin, origin + length, gap)
             if stepped is None and axis == 2:
                 stepped = _countersunk_through(segs, origin, origin + length, gap)
-            if through is not None:
+            if boss_hole is not None and boss_hole["kind"] == "through":
                 stepped = {"d": 2.0 * float(segs[0].ra)}
+            elif boss_hole is not None and boss_hole["kind"] == "blind":
+                stepped = {"d": boss_hole["d"]}
             elif stepped is not None and bosses and _boss_host(
                     (float(pt[0]), float(pt[1])), float(segs[0].ra), bosses, gap)[1] != "clear":
                 raise Unsupported("a hole meets a boss but does not pass through it")
@@ -2709,10 +2878,19 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
             for i, coord in enumerate("xyz"):
                 if i != ax:
                     feat[coord] = float(pt[i])
-            if through is not None:
-                feat["through_boss"] = through
-                feat["through_boss_from"] = int(bosses[through - 1].get("from", 1))
-            holes.append(_apply_step(feat, stepped))
+            feat = _apply_step(feat, stepped)
+            if boss_hole is not None and boss_hole["kind"] == "through":
+                feat["through_boss"] = boss_hole["boss"]
+                feat["through_boss_from"] = int(bosses[boss_hole["boss"] - 1].get("from", 1))
+            if boss_hole is not None and boss_hole["kind"] == "blind":
+                center = _wall_center(m, g["regs"], ax, pt)
+                for index, coord in enumerate("xyz"):
+                    if index != ax:
+                        feat[coord] = float(center[index])
+                feat["depth"] = float(boss_hole["depth"])
+                feat["from"] = int(boss_hole["from"])
+                feat["blind_boss"] = int(boss_hole["boss"])
+            holes.append(feat)
             continue
         host = _side_boss_for_hole(ax, pt, segs, bosses, _eps(tol, 0.35))
         if host is not None:
@@ -2779,6 +2957,30 @@ def profile_cutter(hole: dict, lang: str) -> tuple[str, str]:
     """``(start, length)`` of a through-hole cutter along its axis, past the ends by 1."""
     lo, hi = profile_extent(hole, lang)
     return f"({lo} - 1)", f"({hi} - ({lo}) + 2)"
+
+
+def profile_blind_cutter(hole: dict, name: str, lang: str) -> tuple[str, str]:
+    """``(start, length)`` of a flat blind hole from a Z boss free end.
+
+    ``name`` is ``hole_N``. The cutter runs along +Z. On a top boss it starts
+    at the floor and sticks out 1 mm past the free end. On a bottom boss it
+    starts 1 mm past the free end and stops on the floor. ``boss_N_side``
+    keeps that mouth on the free end when the boss is moved to the other face.
+    """
+    boss = f"boss_{int(hole['blind_boss'])}"
+    depth = f"{name}_depth"
+    if hole.get("from", 1) > 0:
+        free = f"(extrude_0 + extrude_len + {boss}_h)"
+        return f"({free} - {depth})", f"({depth} + 1)"
+    if lang == "openscad":
+        free = (f"(extrude_0 + ({boss}_side < 0 ? {boss}_side * {boss}_h "
+                f": extrude_len + {boss}_h))")
+        start = f"({boss}_side < 0 ? ({free} - 1) : ({free} - {depth}))"
+    else:
+        free = (f"(extrude_0 + ({boss}_side * {boss}_h if {boss}_side < 0 "
+                f"else extrude_len + {boss}_h))")
+        start = f"(({free} - 1) if {boss}_side < 0 else ({free} - {depth}))"
+    return start, f"({depth} + 1)"
 
 
 def profile_cbore_cutter(hole: dict, name: str, lang: str) -> tuple[str, str]:
@@ -2915,6 +3117,9 @@ def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
             P.append((f"{n}_csk_d", _nice(d["csk_d"], tol), f"countersink diameter at the {end} end"))
             # Half a degree, the same rounding the box vocabulary uses for this angle.
             P.append((f"{n}_csk_angle", _nice(d["csk_angle"], 0.5), "countersink angle"))
+        if "depth" in d and d.get("blind_boss"):
+            P.append((f"{n}_depth", _nice(d["depth"], tol),
+                      f"blind depth from the free end of boss_{int(d['blind_boss'])}"))
         if "cbore_d" in d:
             end = f"{'+' if d.get('from', 1) > 0 else '-'}{d['axis']}"
             P.append((f"{n}_cbore_d", _nice(d["cbore_d"], tol), "counterbore diameter"))

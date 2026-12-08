@@ -265,13 +265,22 @@ def test_hole_through_the_plate_only_under_a_tapered_foot_is_refused():
     assert "a hole meets a boss but does not pass through it" in _refuse(solid)
 
 
-def test_hole_that_stops_inside_a_tapered_foot_is_refused():
+def test_hole_that_stops_inside_a_tapered_foot():
+    """An Ø4 hole from the free end stops inside the frustum. Depth is 4."""
     r_free = 6.0 - 8.0 * math.tan(math.radians(8.0))
     plate = (cq.Workplane("XY").polyline(OUTLINE).close().extrude(6)
              .union(cq.Workplane().add(_bottom_cone(6.0, r_free, 8.0, 10.0, 9.0))))
     hole = cq.Solid.makeCylinder(2.0, 6.0, cq.Vector(10.0, 9.0, -10.0), cq.Vector(0, 0, 1))
-    assert "a hole that stops inside a boss is not supported yet" in _refuse(
-        plate.cut(cq.Workplane().add(hole)))
+    ref = to_mesh(plate.cut(cq.Workplane().add(hole)))
+    res = convert_mesh(ref, tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= max(4 * res.tol, 0.1)
+    assert q["volume_error_pct"] <= 1.0
+    params = _params(code)
+    assert params["hole_1_d"] == pytest.approx(4.0, abs=0.05)
+    assert params["hole_1_depth"] == pytest.approx(4.0, abs=0.05)
+    assert params["boss_1_side"] == -1.0
+    assert params["boss_1_top_d"] == pytest.approx(2.0 * r_free, abs=0.05)
 
 
 def test_tapered_boss_on_a_combined_extrusion_is_still_refused():

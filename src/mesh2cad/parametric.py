@@ -1393,6 +1393,7 @@ _OUTLINE_KEPT = (
     "a tapered boss on an extruded outline",
     "a hole meets a boss",
     "a hole that stops inside a boss",
+    "a drill point on a blind hole",
     "a boss on an extruded outline is not supported yet",
     "a boss on a drafted outline",
     "a draft together with outline_fillet_r",

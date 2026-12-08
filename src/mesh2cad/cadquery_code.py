@@ -52,8 +52,9 @@ import numpy as np
 import trimesh
 
 from .extrude import (SIDE_FAR_PY, SIDE_WALL_PY, boss_base_z, boss_frustum_ends,
-                      outline_is_convex, profile_cbore_cutter, profile_csk_exprs,
-                      profile_cutter, profile_has_side_boss, profile_has_side_through_hole,
+                      outline_is_convex, profile_blind_cutter, profile_cbore_cutter,
+                      profile_csk_exprs, profile_cutter, profile_has_side_boss,
+                      profile_has_side_through_hole,
                       profile_parameters, profile_point_lists, side_boss_hole_cut,
                       side_boss_solid)
 from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parameters,
@@ -341,7 +342,10 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
             )
     for i, hole in enumerate(feats["holes"], 1):
         n = f"hole_{i}"
-        start, length = profile_cutter(hole, "cadquery")
+        if hole.get("blind_boss"):
+            start, length = profile_blind_cutter(hole, n, "cadquery")
+        else:
+            start, length = profile_cutter(hole, "cadquery")
         body.append(f"result = result.cut(cq.Workplane().add(cq.Solid.makeCylinder("
                     f"{n}_d / 2, {length}, cq.Vector({axis_point_expr(hole['axis'], n, start)}), "
                     f"cq.Vector({cadquery_axis_dir(hole['axis'])}))))")
