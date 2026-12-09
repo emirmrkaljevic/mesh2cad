@@ -606,6 +606,12 @@ def _check_scalar(name: str, value: float, kind: str, scalars: dict[str, float])
     if kind == "radius" and name.endswith("_r1") and value < 0:
         raise GeometryError(f"{name}={format_number(value)} must not be negative")
     if kind == "angle":
+        if name.endswith("_tip_angle"):
+            if not 0.0 < value < 180.0:
+                raise GeometryError(
+                    f"{name}={format_number(value)} must be greater than 0 and less than 180"
+                )
+            return
         if name.endswith("_csk_angle") or "csk_angle" in name:
             if not 1.0 < value < 179.0:
                 raise GeometryError(f"{name}={format_number(value)} is not a usable countersink angle (degrees)")
@@ -740,26 +746,66 @@ def _check_features(scalars: dict[str, float]) -> None:
                 )
 
 
+def _drill_tip_height(scalars: dict[str, float], idx: str) -> float:
+    """Axial length of a drill point, or 0 when this hole has no tip angle."""
+    angle = scalars.get(f"hole_{idx}_tip_angle")
+    diam = scalars.get(f"hole_{idx}_d")
+    if angle is None or diam is None:
+        return 0.0
+    half = math.radians(float(angle) / 2.0)
+    if half <= 0.0 or half >= math.pi / 2.0:
+        return 0.0
+    return (float(diam) / 2.0) / math.tan(half)
+
+
 def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
-    """A blind hole from a boss free end has to stop short of the far face."""
+    """A blind hole has to stop short of the far face.
+
+    ``hole_N_depth`` is the cylindrical part. A drill point adds
+    ``(hole_N_d / 2) / tan(hole_N_tip_angle / 2)`` past that floor. The sum
+    has to stay short of the far face. A flat floor has no extra length.
+    """
     notes = script.notes()
     for name, value in scalars.items():
-        if re.fullmatch(r"hole_(\d+)_depth", name) is None:
+        matched = re.fullmatch(r"hole_(\d+)_depth", name)
+        if matched is None:
             continue
-        found = re.search(r"free end of boss_(\d+)", notes.get(name, ""))
-        if not found:
-            continue
-        idx = found.group(1)
-        height = scalars.get(f"boss_{idx}_h")
+        idx = matched.group(1)
+        note = notes.get(name, "")
+        found = re.search(r"free end of boss_(\d+)", note)
         length = scalars.get("extrude_len")
-        if height is None or length is None:
+        if found:
+            boss = found.group(1)
+            height = scalars.get(f"boss_{boss}_h")
+            if height is None or length is None:
+                continue
+            limit = float(height) + float(length)
+            limit_note = f"boss_{boss}_h + extrude_len is {format_number(limit)} mm"
+        elif "cylindrical depth from the" in note and length is not None:
+            limit = float(length)
+            limit_note = f"extrude_len is {format_number(limit)} mm"
+        else:
             continue
-        limit = float(height) + float(length)
-        if float(value) >= limit - 1e-9:
+        tip = _drill_tip_height(scalars, idx)
+        reach = float(value) + tip
+        if reach < limit - 1e-9:
+            continue
+        if tip > 1e-9 and float(value) < limit - 1e-9:
+            angle = scalars.get(f"hole_{idx}_tip_angle")
+            raise GeometryError(
+                f"hole_{idx}_tip_angle={format_number(angle)} breaks through the plate "
+                f"(cylindrical depth plus the drill point is {format_number(reach)} mm, "
+                f"and {limit_note})"
+            )
+        if tip > 1e-9:
             raise GeometryError(
                 f"{name}={format_number(value)} breaks through the plate "
-                f"(boss_{idx}_h + extrude_len is {format_number(limit)} mm)"
+                f"(cylindrical depth plus the drill point is {format_number(reach)} mm, "
+                f"and {limit_note})"
             )
+        raise GeometryError(
+            f"{name}={format_number(value)} breaks through the plate ({limit_note})"
+        )
 
 
 def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
