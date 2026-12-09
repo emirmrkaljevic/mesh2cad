@@ -332,7 +332,16 @@ def test_cylinder_that_leaves_both_faces_is_refused():
     assert "a boss on an extruded outline is not supported yet" in _refuse(solid)
 
 
-def test_boss_on_a_combined_extrusion_is_still_refused():
+def test_bottom_boss_on_a_combined_extrusion_is_named():
+    """A foot under the intersection is boss_1_side, the same name as one outline."""
     solid = orthogonal_intersection().union(cq.Workplane().add(
         cq.Solid.makeCylinder(4.0, 6.0, cq.Vector(10.0, 10.0, -6.0), cq.Vector(0, 0, 1))))
-    assert "a boss on a combined extrusion is not supported yet" in _refuse(solid)
+    mesh = to_mesh(solid)
+    res = convert_mesh(mesh, tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= 0.1
+    assert q["volume_error_pct"] <= 1.0
+    params = _params(code)
+    assert params["boss_1_side"] == -1.0
+    assert params["boss_1_d"] == pytest.approx(8.0, abs=0.05)
+    assert params["boss_1_h"] == pytest.approx(6.0, abs=0.05)

@@ -51,7 +51,7 @@ from pathlib import Path
 
 import trimesh
 
-from .csg import (_OVERLAP, _boss_z_expr, _fmt_py, _grown_expr, _hole_limits, _names,
+from .csg import (_OVERLAP, _boss_cylinder_expr, _fmt_py, _grown_expr, _hole_limits, _names,
                     _param_rows)
 from .extrude import (SIDE_FAR_PY, SIDE_WALL_PY, boss_base_z, boss_frustum_ends,
                       profile_blind_cutter, profile_cbore_cutter, profile_csk_exprs,
@@ -792,10 +792,10 @@ def _render_csg(feats: dict, tol: float, source: str | None) -> str:
         body.append(f"result = {vars_[0]}")
     bosses = feats.get("bosses") or []
     for i, boss in enumerate(bosses, 1):
-        z = _boss_z_expr(names, boss["host"])
+        z, height = _boss_cylinder_expr(names, boss, i, "freecad")
         body.append(
-            f"result = result.fuse(Part.makeCylinder(boss_{i}_d / 2, boss_{i}_h + {_OVERLAP}, "
-            f"App.Vector(boss_{i}_x, boss_{i}_y, {z} - {_OVERLAP}), App.Vector(0, 0, 1)))"
+            f"result = result.fuse(Part.makeCylinder(boss_{i}_d / 2, {height}, "
+            f"App.Vector(boss_{i}_x, boss_{i}_y, {z}), App.Vector(0, 0, 1)))"
         )
     for i, cut in enumerate(csg["cuts"], 1):
         origin, length = _span(f"cut_{i}_0", f"cut_{i}_len", True)

@@ -929,11 +929,16 @@ def _point_in_extrusion(solid: _Extrusion, x: float, y: float, z: float, slack: 
     return False
 
 
-def _circle_on_host_face(solids, mode: str, host: _Extrusion, x: float, y: float, radius: float) -> bool:
-    """The circle sits on ``host``'s top and that face is exposed there."""
+def _circle_on_host_face(solids, mode: str, host: _Extrusion, x: float, y: float, radius: float,
+                         side: float = 1.0) -> bool:
+    """The circle sits on ``host``'s face and that face is exposed there.
+
+    ``side`` 1 is the top. ``side`` -1 is the bottom, perpendicular to Z at
+    the extrusion start.
+    """
     slack = 0.05
     samples = _samples(x, y, max(float(radius) - slack, 0.0))
-    top = float(host.origin) + float(host.length)
+    face = float(host.origin) + (float(host.length) if side > 0 else 0.0)
 
     def combined(px: float, py: float, z: float) -> bool:
         flags = [_point_in_extrusion(solid, px, py, z, slack) for solid in solids]
@@ -944,15 +949,25 @@ def _circle_on_host_face(solids, mode: str, host: _Extrusion, x: float, y: float
     for sx, sy in samples:
         if not _inside(host.outline, sx, sy, slack):
             return False
-        if not combined(sx, sy, top - 0.2):
-            return False
-        if combined(sx, sy, top + 0.2):
-            return False
+        if side > 0:
+            if not combined(sx, sy, face - 0.2):
+                return False
+            if combined(sx, sy, face + 0.2):
+                return False
+        else:
+            if not combined(sx, sy, face + 0.2):
+                return False
+            if combined(sx, sy, face - 0.2):
+                return False
     return True
 
 
 def _check_combined_bosses(script: Script, scalars, solids, mode: str) -> None:
-    """A boss on a combined extrusion has to stay on the top face it was given."""
+    """A boss on a combined extrusion has to stay on the face it was given.
+
+    A bottom boss carries ``boss_N_side``. -1 keeps it on the bottom face.
+    1 moves it onto the top of the same extrusion.
+    """
     if mode not in ("union", "intersect"):
         return
     notes = script.notes()
@@ -966,7 +981,9 @@ def _check_combined_bosses(script: Script, scalars, solids, mode: str) -> None:
             continue
         if f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
             continue
-        found = re.search(r"height above (extrude_[A-Za-z0-9]+)", notes.get(f"boss_{idx}_h", ""))
+        found = re.search(
+            r"height (?:above|below) (extrude_[A-Za-z0-9]+)", notes.get(f"boss_{idx}_h", ""),
+        )
         if not found:
             continue
         stem = found.group(1)
@@ -978,13 +995,15 @@ def _check_combined_bosses(script: Script, scalars, solids, mode: str) -> None:
         axis = suffix[0].upper()
         if axis != "Z":
             continue
+        side_name = f"boss_{idx}_side"
+        side = float(scalars[side_name]) if side_name in scalars else 1.0
         host = _Extrusion(
             axis, float(scalars.get(f"{stem}_0", 0.0)), float(length), outline.value, "xy",
         )
         if _circle_on_host_face(
                 solids, mode, host,
                 float(scalars[f"boss_{idx}_x"]), float(scalars[f"boss_{idx}_y"]),
-                float(value) / 2.0):
+                float(value) / 2.0, side):
             continue
         raise GeometryError(
             f"{name}={format_number(float(value))} does not fit: "
