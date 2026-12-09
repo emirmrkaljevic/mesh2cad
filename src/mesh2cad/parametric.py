@@ -1265,6 +1265,11 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
         else:
             b = dict(x=st.x, y=st.y, axis="Z")
             if abs(g[0].za - ztop) > eps:
+                # A cylinder that hangs from the bottom face is not a box boss.
+                # The box has no name for it. Raising a superseded error lets
+                # the outline fitter, and then a combined extrusion, take it.
+                if abs(g[-1].zb - zmin) <= eps and g[0].za < zmin - eps:
+                    raise Unsupported("boss on the bottom face is not a box feature")
                 raise Unsupported("boss does not start on the top face")
             b["d"] = 2 * g[0].ra
             b["h"] = g[-1].zb - ztop
@@ -1376,6 +1381,7 @@ _BOX_SUPERSEDED = (
     "no bottom face",
     "no top face",
     "overhang",
+    "boss on the bottom face is not a box feature",
 )
 
 # The extrusion fitter named the obstacle. The combined-extrusion fallback

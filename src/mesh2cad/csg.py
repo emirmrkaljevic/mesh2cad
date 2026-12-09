@@ -9,10 +9,11 @@ A part qualifies when every region is a plane, an axis-aligned cylinder, or a
 * either of those, plus round through-holes, counterbored through-holes
   (including one whose wall is only a partial ring of planes),
   blind holes, and a 45 degree chamfer on a hole mouth or a blind hole bottom;
-* a straight round boss on a flat top face perpendicular to Z. The face is
-  the top of one extrusion (``boss_N_d``, ``boss_N_h``, ``boss_N_x``,
-  ``boss_N_y``). A through-hole coaxial with that boss keeps ``hole_N_d``
-  and the cutter runs out the free end;
+* a straight round boss on a flat face perpendicular to Z. The face is the
+  top of one extrusion (``boss_N_d``, ``boss_N_h``, ``boss_N_x``,
+  ``boss_N_y``) or the bottom (the same names, plus ``boss_N_side`` -1).
+  A through-hole coaxial with that boss keeps ``hole_N_d`` and the cutter
+  runs out the free end;
 * a planar clip where one face is tilted to all three axes (at most four);
 * a union of partial-depth extrusions, when the intersection above misses the
   mesh. Each extrusion has its own sketch and depth. A 45 degree chamfer on
@@ -90,7 +91,7 @@ class _Cloud:
 def _refuse_surfaces(m, regions, allow=()):
     """Reject geometry this boolean cannot name. The message says which.
 
-    ``allow`` is a set of region ids already claimed as straight top bosses.
+    ``allow`` is a set of region ids already claimed as straight Z bosses.
     Any other outward cylinder is still refused.
     """
     allow = set(allow)
@@ -1457,8 +1458,13 @@ def _solid(positives, cuts, holes, clips, mode="intersect", cones=None, bosses=N
     for boss in bosses or []:
         # Sunk by the same overlap the extrusions use, so the boss fuses
         # with the face instead of sharing it. The free end stays put.
+        # A bottom boss grows along -Z: the overlap reaches up into the face.
+        if boss.get("side", 1) < 0:
+            base = float(boss["z"]) - float(boss["h"])
+        else:
+            base = float(boss["z"]) - _OVERLAP
         tool = _cylinder(
-            [boss["x"], boss["y"], float(boss["z"]) - _OVERLAP], 2,
+            [boss["x"], boss["y"], base], 2,
             float(boss["d"]) / 2.0, float(boss["h"]) + _OVERLAP)
         op = BRepAlgoAPI_Fuse(shape, tool)
         op.Build()
@@ -1478,7 +1484,10 @@ def _solid(positives, cuts, holes, clips, mode="intersect", cones=None, bosses=N
             lo, hi = _numeric_span(positives, ax)
         if hole.get("through_boss") and bosses:
             boss = bosses[int(hole["through_boss"]) - 1]
-            hi = max(float(hi), float(boss["z"]) + float(boss["h"]))
+            if boss.get("side", 1) < 0:
+                lo = min(float(lo), float(boss["z"]) - float(boss["h"]))
+            else:
+                hi = max(float(hi), float(boss["z"]) + float(boss["h"]))
         if hi <= lo:
             continue
         for start, _ax, r1, r2, length in _hole_cutters(hole, lo, hi):
@@ -1865,14 +1874,18 @@ def _try_refine(m, regions, holes, specs, clips, use_clips, skip, tol, samples):
 
 
 def _z_top_boss_candidates(mesh, regions, tol):
-    """Straight outward Z cylinders that stand on a broad face and end on a disk.
+    """Straight outward Z cylinders on a broad face, ending on a disk.
 
     Returns ``(candidates, skip_ids)``. The skip set is the cylinder and its
     free-end disk, so the silhouette and the stack see the plate without the
-    boss. A bottom boss, a side boss, and a partial cylinder are not claimed
-    here: they stay in the mesh and ``_refuse_surfaces`` names them.
+    boss. ``side`` 1 stands on the top face. ``side`` -1 hangs from the bottom
+    face and points along -Z, the same split a single Z extrusion already
+    uses. A side boss and a partial cylinder are not claimed here: they stay
+    in the mesh and ``_refuse_surfaces`` names them.
     """
-    from .extrude import _absorbed_cap, _disk_cap, _eps, _outward_groups, _piled_end
+    from .extrude import (
+        _absorbed_cap, _disk_cap, _drop_interior_disks, _eps, _outward_groups, _piled_end,
+    )
 
     cylinders = [r for r in regions if isinstance(r.surface, Cylinder)]
     groups = _outward_groups(mesh, cylinders, tol, 2)
@@ -1904,21 +1917,52 @@ def _z_top_boss_candidates(mesh, regions, tol):
         hi_disk = [cap for cap in near_hi if _disk_cap(mesh, cap, point, radius, tol)]
         lo_disk = [cap for cap in near_lo if _disk_cap(mesh, cap, point, radius, tol)]
         lo_ids = {id(cap) for cap in lo_disk}
+        hi_ids = {id(cap) for cap in hi_disk}
         lo_broad = [cap for cap in near_lo if id(cap) not in lo_ids]
+        hi_broad = [cap for cap in near_hi if id(cap) not in hi_ids]
         flat_top = bool(hi_disk) or _absorbed_cap(verts, z_hi, point, radius, tol)
-        if not (lo_broad and flat_top):
+        if lo_broad and flat_top:
+            candidates.append({
+                "x": float(point[0]),
+                "y": float(point[1]),
+                "radius": radius,
+                "z": float(z_lo),
+                "z_free": float(z_hi),
+                "side": 1,
+            })
+            for region in group["regs"]:
+                skip.add(id(region))
+            for cap in hi_disk:
+                skip.add(id(cap))
             continue
-        candidates.append({
-            "x": float(point[0]),
-            "y": float(point[1]),
-            "radius": radius,
-            "z": float(z_lo),
-            "z_free": float(z_hi),
-        })
-        for region in group["regs"]:
-            skip.add(id(region))
-        for cap in hi_disk:
-            skip.add(id(cap))
+        # A broad face above the cylinder is the plate bottom. The free end is
+        # the disk below it, or the vertices piled there when that disk was
+        # merged into the cylinder.
+        flat_bottom = bool(lo_disk) or _absorbed_cap(verts, z_lo, point, radius, tol)
+        if hi_broad and not lo_broad and flat_bottom:
+            candidates.append({
+                "x": float(point[0]),
+                "y": float(point[1]),
+                "radius": radius,
+                "z": float(z_hi),
+                "z_free": float(z_lo),
+                "side": -1,
+            })
+            for region in group["regs"]:
+                skip.add(id(region))
+            for cap in lo_disk:
+                skip.add(id(cap))
+            # The part of the face disk that sticks out past the plate is an
+            # external crescent. Leaving it in the silhouette grows the outline
+            # around the boss, and the circle then looks as if it sits on that
+            # outline. The broad plate face is not a disk, so it stays.
+            for cap in hi_disk:
+                skip.add(id(cap))
+            interior = []
+            taken = {id(cap) for cap in (*lo_disk, *hi_disk, *hi_broad)}
+            _drop_interior_disks(mesh, caps, interior, point, radius, z_lo, z_hi, gap, tol, taken)
+            for cap in interior:
+                skip.add(id(cap))
     return candidates, skip
 
 
@@ -1982,18 +2026,24 @@ def _point_in_outline(outline, x, y, slack) -> bool:
 
 
 def _match_host(positives, candidate, gap):
-    """Index of the Z extrusion whose top is this boss's base, or None.
+    """Index of the Z extrusion whose face is this boss's base, or None.
 
-    The centre has to lie in that outline. A circle that then leaves the
-    outline is reported by :func:`_seat`, not skipped here.
+    ``side`` 1 matches the top of the extrusion. ``side`` -1 matches the
+    start, ``extrude_z_0``. The centre has to lie in that outline. A circle
+    that then leaves the outline is reported by :func:`_seat`, not skipped
+    here.
     """
     hits = []
     x, y = float(candidate["x"]), float(candidate["y"])
+    bottom = int(candidate.get("side", 1)) < 0
     for i, spec in enumerate(positives):
         if spec.get("axis") != "Z":
             continue
-        top = float(spec["origin"]) + float(spec["length"])
-        if abs(top - float(candidate["z"])) > gap:
+        if bottom:
+            face = float(spec["origin"])
+        else:
+            face = float(spec["origin"]) + float(spec["length"])
+        if abs(face - float(candidate["z"])) > gap:
             continue
         if _point_in_outline(spec["outline"], x, y, gap):
             hits.append(i)
@@ -2004,12 +2054,13 @@ def _match_host(positives, candidate, gap):
     return min(hits, key=lambda i: abs(_shoelace(positives[i]["outline"])))
 
 
-def _seat(shape, x, y, radius, z, tol, outline):
-    """``on`` when the circle lies on an exposed top face, ``over`` when it leaves it.
+def _seat(shape, x, y, radius, z, tol, outline, side=1):
+    """``on`` when the circle lies on an exposed face, ``over`` when it leaves it.
 
-    A sample that is empty both just below and just above the face, and that
-    still lies in the outline, is a hole through the boss. It does not count
-    as the circle leaving the face.
+    ``side`` 1 is a top face: material below, empty above. ``side`` -1 is a
+    bottom face: material above, empty below. A sample that is empty both
+    just below and just above the face, and that still lies in the outline,
+    is a hole through the boss. It does not count as the circle leaving the face.
     """
     delta = min(0.35, max(3.0 * tol, 0.12))
     slack = max(4.0 * tol, 0.2)
@@ -2034,7 +2085,9 @@ def _seat(shape, x, y, radius, z, tol, outline):
         above = state_at(sx, sy, float(z) + delta)
         if above and below:
             buried += 1
-        elif below and not above:
+        elif side < 0 and above and not below:
+            on_face += 1
+        elif side > 0 and below and not above:
             on_face += 1
         elif _point_in_outline(outline, sx, sy, slack):
             hole += 1
@@ -2053,7 +2106,7 @@ def _apply_bosses(shape, positives, candidates, tol):
     """Boss dicts for candidates that sit on ``shape``.
 
     ``None`` when this solid does not expose the face, so another construction
-    can be tried. A circle that straddles a matching top face is refused.
+    can be tried. A circle that straddles a matching face is refused.
     """
     if not candidates:
         return []
@@ -2065,32 +2118,46 @@ def _apply_bosses(shape, positives, candidates, tol):
         host = _match_host(positives, candidate, gap)
         if host is None:
             return None
-        top = float(positives[host]["origin"]) + float(positives[host]["length"])
+        side = -1 if int(candidate.get("side", 1)) < 0 else 1
+        if side < 0:
+            face = float(positives[host]["origin"])
+        else:
+            face = float(positives[host]["origin"]) + float(positives[host]["length"])
         seat = _seat(
-            shape, candidate["x"], candidate["y"], candidate["radius"], top, tol,
-            positives[host]["outline"],
+            shape, candidate["x"], candidate["y"], candidate["radius"], face, tol,
+            positives[host]["outline"], side,
         )
         if seat == "over":
             raise Unsupported("a boss is partly outside the face it sits on")
         if seat != "on":
             return None
-        height = float(candidate["z_free"]) - top
+        if side < 0:
+            height = face - float(candidate["z_free"])
+        else:
+            height = float(candidate["z_free"]) - face
         if height <= max(2.0 * tol, 0.05):
             return None
-        bosses.append({
+        boss = {
             "d": _nice(2.0 * candidate["radius"], tol),
             "h": _nice(height, tol),
             "x": _nice(candidate["x"], tol),
             "y": _nice(candidate["y"], tol),
-            "z": float(top),
+            "z": float(face),
             "host": int(host),
-        })
+        }
+        if side < 0:
+            boss["side"] = -1
+        bosses.append(boss)
     bosses.sort(key=lambda boss: (boss["x"], boss["y"], boss["d"]))
     return bosses
 
 
 def _link_boss_holes(holes, bosses, tol):
-    """Mark a Z through-hole that leaves through the free end of one boss."""
+    """Mark a Z through-hole that leaves through the free end of one boss.
+
+    A top boss opens on the high end. A bottom boss opens on the low end, and
+    the hole has to reach that free end and pass the face into the plate.
+    """
     if not bosses:
         return
     gap = max(4.0 * tol, 0.2)
@@ -2104,9 +2171,16 @@ def _link_boss_holes(holes, bosses, tol):
             dist = math.hypot(float(hole["x"]) - boss["x"], float(hole["y"]) - boss["y"])
             if dist + radius > float(boss["d"]) / 2.0 + gap:
                 continue
-            top = float(boss["z"]) + float(boss["h"])
-            if float(hole["span1"]) < top - gap:
-                continue
+            if boss.get("side", 1) < 0:
+                free = float(boss["z"]) - float(boss["h"])
+                if hole.get("span0") is None or float(hole["span0"]) > free + gap:
+                    continue
+                if float(hole["span1"]) < float(boss["z"]) - gap:
+                    continue
+            else:
+                top = float(boss["z"]) + float(boss["h"])
+                if float(hole["span1"]) < top - gap:
+                    continue
             hole["through_boss"] = index
             break
 
@@ -2114,6 +2188,30 @@ def _link_boss_holes(holes, bosses, tol):
 def _boss_z_expr(names, host: int) -> str:
     nm = names[int(host)]
     return f"({nm['origin']} + {nm['len']})"
+
+
+def _boss_cylinder_expr(names, boss, index: int, lang: str = "cadquery") -> tuple[str, str]:
+    """``(z_start, length)`` of a boss cylinder, overlapped into the face.
+
+    A top boss starts 0.02 mm below the top face. A bottom boss starts
+    ``boss_N_h`` below the bottom face, and the extra 0.02 mm reaches up into
+    that face. ``boss_N_side`` 1 moves the bottom boss onto the top face, with
+    the same overlap. ``lang`` is ``openscad`` or Python (CadQuery and FreeCAD).
+    """
+    n = f"boss_{index}"
+    length = f"{n}_h + {_OVERLAP}"
+    if boss.get("side", 1) < 0:
+        nm = names[int(boss["host"])]
+        origin, elen = nm["origin"], nm["len"]
+        if lang == "openscad":
+            face = f"({origin} + ({n}_side < 0 ? 0 : {elen}))"
+            inset = f"({n}_side < 0 ? {n}_h : {_OVERLAP})"
+        else:
+            face = f"({origin} if {n}_side < 0 else {origin} + {elen})"
+            inset = f"({n}_h if {n}_side < 0 else {_OVERLAP})"
+        return f"({face} - {inset})", length
+    z = _boss_z_expr(names, boss["host"])
+    return f"{z} - {_OVERLAP}", length
 
 
 def _measure_feats(feats, candidates, tol, samples, source):
@@ -2464,10 +2562,18 @@ def _param_rows(feats, tol):
                 numbers.append((f"{pre}_d", clip["d"], "plane: normal · point = d"))
     for i, boss in enumerate(feats.get("bosses") or [], 1):
         stem = names[int(boss["host"])]["stem"]
-        numbers.append((f"boss_{i}_d", boss["d"], "diameter"))
-        numbers.append((f"boss_{i}_h", boss["h"], f"height above {stem}"))
-        numbers.append((f"boss_{i}_x", boss["x"], ""))
-        numbers.append((f"boss_{i}_y", boss["y"], ""))
+        if boss.get("side", 1) < 0:
+            numbers.append((f"boss_{i}_d", boss["d"], "diameter at the bottom face"))
+            numbers.append((f"boss_{i}_h", boss["h"], f"height below {stem}"))
+            numbers.append((f"boss_{i}_x", boss["x"], ""))
+            numbers.append((f"boss_{i}_y", boss["y"], ""))
+            numbers.append((f"boss_{i}_side", -1.0,
+                            "direction: -1 along -Z from the bottom face, 1 along +Z from the top face"))
+        else:
+            numbers.append((f"boss_{i}_d", boss["d"], "diameter"))
+            numbers.append((f"boss_{i}_h", boss["h"], f"height above {stem}"))
+            numbers.append((f"boss_{i}_x", boss["x"], ""))
+            numbers.append((f"boss_{i}_y", boss["y"], ""))
     for i, cut in enumerate(csg["cuts"], 1):
         plane, coords = _PLANE["XYZ".index(cut["axis"])]
         numbers.append((f"cut_{i}_len", cut["length"], f"length along {cut['axis']}"))
@@ -2499,8 +2605,14 @@ def _param_rows(feats, tol):
             numbers.append((f"{n}_chamfer", hole["chamfer"], note))
         if union and hole.get("span0") is not None:
             ax = hole["axis"].lower()
-            numbers.append((f"{n}_{ax}0", hole["span0"], f"hole start along {hole['axis']}"))
-            if not hole.get("through_boss"):
+            through = hole.get("through_boss")
+            bottom = False
+            if through:
+                bottom = (feats.get("bosses") or [])[int(through) - 1].get("side", 1) < 0
+            # A bottom boss names both ends from the host and boss_N_side.
+            if not bottom:
+                numbers.append((f"{n}_{ax}0", hole["span0"], f"hole start along {hole['axis']}"))
+            if not through:
                 numbers.append((f"{n}_{ax}1", hole["span1"], f"hole end along {hole['axis']}"))
     for i, cone in enumerate(csg.get("cones") or [], 1):
         n = f"cone_{i}"
@@ -2533,8 +2645,17 @@ def _grown_expr(origin: str, length: str, spec: dict, union: bool):
 
 def _hole_limits(hole, index, positives, names, lang, union, bosses=None):
     if hole.get("through_boss") and bosses:
-        boss = bosses[int(hole["through_boss"]) - 1]
-        hi = f"({_boss_z_expr(names, boss['host'])} + boss_{int(hole['through_boss'])}_h)"
+        boss_i = int(hole["through_boss"])
+        boss = bosses[boss_i - 1]
+        if boss.get("side", 1) < 0:
+            # side -1 opens on the free end. side 1 moves that boss, and the
+            # hole, onto the top of the same extrusion.
+            nm = names[int(boss["host"])]
+            n = f"boss_{boss_i}"
+            lo = f"({nm['origin']} + min(0, {n}_side) * {n}_h)"
+            hi = f"({nm['origin']} + {nm['len']} + max(0, {n}_side) * {n}_h)"
+            return lo, hi
+        hi = f"({_boss_z_expr(names, boss['host'])} + boss_{boss_i}_h)"
         if union and hole.get("span0") is not None:
             ax = hole["axis"].lower()
             return f"hole_{index}_{ax}0", hi
@@ -2684,10 +2805,10 @@ def render_cadquery(feats: dict, tol: float = 0.01, source: str | None = None) -
         body.append(f"result = {vars_[0]}")
     bosses = feats.get("bosses") or []
     for i, boss in enumerate(bosses, 1):
-        z = _boss_z_expr(names, boss["host"])
+        z, height = _boss_cylinder_expr(names, boss, i, "cadquery")
         body.append(
-            f"result = result.union(cq.Workplane(\"XY\", origin=(boss_{i}_x, boss_{i}_y, {z} - {_OVERLAP}))"
-            f".circle(boss_{i}_d / 2).extrude(boss_{i}_h + {_OVERLAP}))"
+            f"result = result.union(cq.Workplane(\"XY\", origin=(boss_{i}_x, boss_{i}_y, {z}))"
+            f".circle(boss_{i}_d / 2).extrude({height}))"
         )
     for i, cut in enumerate(csg["cuts"], 1):
         body += _cq_extrude(f"cut_{i}_solid", cut["axis"], f"cut_{i}_0", f"cut_{i}_len",
@@ -2921,7 +3042,7 @@ def render_openscad(feats: dict, tol: float = 0.01, source: str | None = None) -
         if note:
             lines.append(f"// {note}")
         line = f"{name.ljust(width)} = {value!r};"
-        if note.startswith("height above "):
+        if note.startswith("height above ") or note.startswith("height below "):
             line += f" // {note}"
         slider = ""
         if name.endswith("_cbore_d"):
@@ -2973,10 +3094,10 @@ def render_openscad(feats: dict, tol: float = 0.01, source: str | None = None) -
     if bosses:
         boss_bits = []
         for i, boss in enumerate(bosses, 1):
-            z = _boss_z_expr(names, boss["host"])
+            z, height = _boss_cylinder_expr(names, boss, i, "openscad")
             boss_bits.append(
-                f"translate([boss_{i}_x, boss_{i}_y, {z} - {_OVERLAP}])\n"
-                f"  cylinder(h=boss_{i}_h + {_OVERLAP}, d=boss_{i}_d);"
+                f"translate([boss_{i}_x, boss_{i}_y, {z}])\n"
+                f"  cylinder(h={height}, d=boss_{i}_d);"
             )
         positive = "union() {\n" + _indent(positive, 1) + "\n" + "\n".join(
             _indent(bit, 1) for bit in boss_bits) + "\n}"
