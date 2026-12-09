@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.40.0 - 2026-12-09
 
 - Parametric CadQuery, OpenSCAD, and FreeCAD export write a flat blind hole that opens on the free end of a round boss on the top or bottom face of a single Z extrusion. The diameter stays `hole_N_d`. `hole_N_depth` is the distance from that free end to the flat floor. The floor may sit inside the boss or continue into the plate, short of the far face. A straight boss and a frustum both take the hole. On a top boss the cutter starts at the floor and is `hole_N_depth + 1` long. A bottom boss follows `boss_N_side`, so the mouth stays on the free end. `mesh2cad edit`, `mesh2cad params`, and the MCP tools `list_params` / `edit_params` list `hole_N_depth` as a depth. `hole_N_depth` at or below 0 is refused. A depth that reaches the far face is refused. Nothing is written in those cases. A hole that enters from the plate bottom and stops inside a top boss stays refused. A cone on the inner end stays refused with "a drill point on a blind hole is not supported yet".
 - The accuracy gate is unchanged: max deviation at most max(4·tol, 0.1), volume error at most 1%.
