@@ -50,8 +50,7 @@ from collections import defaultdict
 import numpy as np
 import trimesh
 
-from .fit import (Cone, Cylinder, Plane, Sphere, fit_cone, fit_cone_about_axis,
-                   fit_principal_cylinder, refine_cone)
+from .fit import Cone, Cylinder, Plane, Sphere, fit_principal_cylinder
 from .parametric import (Segment, Unsupported, _boss_wall_radius, _nice,
                          _plain_or_counterbore, _principal_axis, _snap, real_taper)
 from .segment import _angular_gap, _partial_span
@@ -4071,10 +4070,11 @@ def _refine_cone_centre(pts, centre):
     return np.array([float(opt.x[0]), float(opt.x[1]), float(centre[2])])
 
 
-def _cone_about_vertical(pts, centre, tol: float):
+def _cone_about_vertical(pts, centre, tol: float, refine: bool = True):
     """Cone on the vertical line through ``centre``, or None."""
     pts = np.asarray(pts, float)
-    centre = _refine_cone_centre(pts, centre)
+    if refine:
+        centre = _refine_cone_centre(pts, centre)
     rho = np.linalg.norm(pts[:, :2] - centre[:2], axis=1)
     if float(np.ptp(pts[:, 2])) < max(4.0 * tol, 0.5):
         return None
@@ -4100,51 +4100,267 @@ def _cone_about_vertical(pts, centre, tol: float):
     return cone
 
 
-def _vertical_cone_on(mesh, region, tol: float):
-    """A Z cone on ``region`` when a vertical cylinder does not explain it.
+def _section_span(centre_xy, pts) -> float:
+    """How much of a turn ``pts`` cover around a vertical axis."""
+    rel = np.asarray(pts, float)[:, :2] - np.asarray(centre_xy, float)
+    ang = np.arctan2(rel[:, 1], rel[:, 0])
+    ang = np.sort(ang)
+    if len(ang) < 3:
+        return 0.0
+    gaps = np.diff(ang)
+    wrap = float(ang[0] + 2.0 * math.pi - ang[-1])
+    return float(2.0 * math.pi - max(float(gaps.max()), wrap))
 
-    Noise tilts the fitted axis of a drafted corner by a few degrees, and the
-    normal fit then calls the patch a cylinder. The vertices still sit on a
-    cone about Z. None when they do not.
+
+def _adjacent_wall_planes(mesh, region, regions):
+    """Non-cap planes that share an edge with ``region``."""
+    if regions is None:
+        return []
+    label = -np.ones(len(mesh.faces), int)
+    for i, reg in enumerate(regions):
+        if len(reg.faces):
+            label[reg.faces] = i
+    owned = set(int(f) for f in region.faces)
+    found = []
+    seen = set()
+    for a, b in mesh.face_adjacency:
+        a, b = int(a), int(b)
+        if (a in owned) == (b in owned):
+            continue
+        other = b if a in owned else a
+        j = int(label[other])
+        if j < 0 or j in seen or not isinstance(regions[j].surface, Plane):
+            continue
+        seen.add(j)
+        normal = np.asarray(regions[j].surface.normal, float)
+        length = float(np.linalg.norm(normal))
+        if length < 1e-12 or abs(float(normal[2]) / length) > 0.5:
+            continue
+        found.append(regions[j].surface)
+    return found
+
+
+def _line_at_height(plane, z: float):
+    """Unit horizontal line of ``plane`` at height ``z``: ``a x + b y = c``."""
+    normal = np.asarray(plane.normal, float)
+    length = float(np.linalg.norm(normal))
+    if length < 1e-12:
+        return None
+    normal = normal / length
+    horizontal = math.hypot(float(normal[0]), float(normal[1]))
+    if horizontal < 0.4:
+        return None
+    return (
+        float(normal[0]) / horizontal,
+        float(normal[1]) / horizontal,
+        (float(plane.d) / length - float(normal[2]) * float(z)) / horizontal,
+    )
+
+
+def _bisector_centre(pts, walls):
+    """Axis of the round tangent to two walls, or None.
+
+    A free fit of a short arc accepts a larger radius that is not tangent to
+    the walls. The centre of a drafted corner lies on the bisector of those
+    walls, and the radius is the distance to either wall.
     """
-    if len(region.faces) < 8:
+    if len(walls) < 2:
         return None
-    pts = mesh.vertices[np.unique(mesh.faces[region.faces])]
-    if len(pts) < 8:
+    z_mid = float(np.median(np.asarray(pts, float)[:, 2]))
+    lines = []
+    for plane in walls:
+        got = _line_at_height(plane, z_mid)
+        if got is not None:
+            lines.append((got, plane))
+    best_pair = None
+    for i in range(len(lines)):
+        for j in range(i + 1, len(lines)):
+            a1, b1, _c1 = lines[i][0]
+            a2, b2, _c2 = lines[j][0]
+            cross = abs(a1 * b2 - a2 * b1)
+            if best_pair is None or cross > best_pair[0]:
+                best_pair = (cross, i, j)
+    if best_pair is None or best_pair[0] < 0.3:
         return None
-    surface = region.surface
-    direction = _unit(getattr(surface, "axis", (0.0, 0.0, 1.0)))
-    if abs(float(direction[2])) < math.cos(math.radians(18.0)):
+    (a1, b1, c1), plane1 = lines[best_pair[1]]
+    (a2, b2, c2), plane2 = lines[best_pair[2]]
+    det = a1 * b2 - a2 * b1
+    corner = np.array([(c1 * b2 - c2 * b1) / det, (a1 * c2 - a2 * c1) / det])
+    u1 = np.array([a1, b1])
+    u2 = np.array([a2, b2])
+    pts = np.asarray(pts, float)
+    reach = max(float(np.linalg.norm(pts[:, :2] - corner, axis=1).max()) * 3.0, 8.0)
+    best = None
+    for sign in (1.0, -1.0):
+        direc = u1 + sign * u2
+        length = float(np.linalg.norm(direc))
+        if length < 0.3:
+            continue
+        direc = direc / length
+        for step in np.linspace(-reach, reach, 81):
+            centre = corner + float(step) * direc
+            rho = np.linalg.norm(pts[:, :2] - centre, axis=1)
+            radii = []
+            ok = True
+            for z in pts[:, 2]:
+                signed = []
+                for plane in (plane1, plane2):
+                    line = _line_at_height(plane, float(z))
+                    if line is None:
+                        ok = False
+                        break
+                    signed.append(line[0] * centre[0] + line[1] * centre[1] - line[2])
+                if not ok:
+                    break
+                if signed[0] * signed[1] <= 0.0:
+                    ok = False
+                    break
+                radii.append(0.5 * (signed[0] + signed[1]))
+            if not ok or len(radii) != len(pts):
+                continue
+            radii = np.asarray(radii, float)
+            if float(np.median(radii)) < 0.0:
+                radii = -radii
+            if float(np.min(radii)) <= 0.05:
+                continue
+            err = float(np.percentile(np.abs(rho - radii), 90))
+            if best is None or err < best[0]:
+                best = (err, centre.copy())
+    if best is None:
         return None
+    return np.array([float(best[1][0]), float(best[1][1]), float(np.median(pts[:, 2]))])
+
+
+def _vertical_cone_centre(pts):
+    """Horizontal centre of a vertical cone through ``pts``.
+
+    The mean of a partial arc sits toward the arc, and one local search
+    started at the best coarse cell can stop on a cone of the wrong radius.
+    The grid covers the patch grown by its own width. The best few cells are
+    refined, and the lowest residual wins.
+    """
+    pts = np.asarray(pts, float)
+    xy = pts[:, :2]
+    lo = xy.min(axis=0)
+    hi = xy.max(axis=0)
+    span = np.maximum(hi - lo, 0.5)
+
+    def cost(x, y):
+        rho = np.linalg.norm(xy - np.array([x, y]), axis=1)
+        sol, *_ = np.linalg.lstsq(np.c_[pts[:, 2], np.ones(len(pts))], rho, rcond=None)
+        pred = float(sol[0]) * pts[:, 2] + float(sol[1])
+        return float(np.percentile(np.abs(rho - pred), 90))
+
+    scored = []
+    for x in np.linspace(float(lo[0] - span[0]), float(hi[0] + span[0]), 9):
+        for y in np.linspace(float(lo[1] - span[1]), float(hi[1] + span[1]), 9):
+            scored.append((cost(x, y), float(x), float(y)))
+    scored.sort(key=lambda item: item[0])
+    best = None
     z_mid = float(np.median(pts[:, 2]))
-    if isinstance(surface, Cylinder):
-        comp = float(direction[2])
-        t = (z_mid - float(surface.point[2])) / comp
-        centre = np.asarray(surface.point, float) + t * direction
-        return _cone_about_vertical(pts, centre, tol)
-    if isinstance(surface, Cone) and abs(float(direction[2])) >= math.cos(math.radians(8.0)):
-        # Already a cone, a couple of degrees off Z. The apex x,y is the centre.
-        snapped = _cone_about_vertical(pts, surface.apex, tol)
-        if snapped is not None:
-            return snapped
-    cens = mesh.triangles_center[region.faces]
-    normals = mesh.face_normals[region.faces]
-    cone = fit_cone(cens, normals)
+    for _err, x, y in scored[:4]:
+        centre = _refine_cone_centre(pts, np.array([x, y, z_mid]))
+        err = cost(float(centre[0]), float(centre[1]))
+        if best is None or err < best[0]:
+            best = (err, centre)
+    return best[1]
+
+
+def _accept_vertical_cone(pts, centre, tol: float, refine: bool):
+    cone = _cone_about_vertical(pts, centre, tol, refine=refine)
     if cone is None:
         return None
-    cone = refine_cone(cone, pts)
-    direction = _unit(cone.axis)
-    if abs(float(direction[2])) < math.cos(math.radians(18.0)):
+    err = float(np.percentile(cone.distance(pts), 90))
+    if err > max(8.0 * tol, 0.25):
         return None
+    # A spurious shallow cone puts its axis far from the patch and the
+    # points then cover only a sliver of a turn. A corner round does not.
+    if _section_span(cone.apex[:2], pts) < math.radians(12.0):
+        return None
+    return cone
+
+
+def _radius_at(cone, z: float) -> float:
+    comp = float(cone.axis[2])
+    if abs(comp) < 1e-12:
+        return float("inf")
+    return abs((float(z) - float(cone.apex[2])) / comp * math.tan(float(cone.half_angle)))
+
+
+def _cone_options(mesh, region, tol: float, regions):
+    """Vertical cones that could be this patch, tagged by how the centre was found.
+
+    ``"wall"`` is the bisector of the two neighbouring walls. ``"axis"`` is
+    the free fit's axis at mid-height. A short noisy arc accepts both, at
+    different radii. The caller keeps the one that shares its radius with
+    the other corners.
+    """
+    if len(region.faces) < 8:
+        return []
+    pts = mesh.vertices[np.unique(mesh.faces[region.faces])]
+    if len(pts) < 8:
+        return []
+    surface = region.surface
+    direction = _unit(getattr(surface, "axis", (0.0, 0.0, 1.0)))
+    # A hole along X is not this cone. A drafted corner's free axis stays
+    # well inside this, even when the fit leans.
+    if abs(float(direction[2])) < math.cos(math.radians(35.0)):
+        return []
+    options = []
+    locked = _bisector_centre(pts, _adjacent_wall_planes(mesh, region, regions))
+    if locked is not None:
+        cone = _accept_vertical_cone(pts, locked, tol, refine=False)
+        if cone is not None:
+            options.append(("wall", cone))
     comp = float(direction[2])
-    t = (z_mid - float(cone.apex[2])) / comp
-    centre = np.asarray(cone.apex, float) + t * direction
-    locked = fit_cone_about_axis(centre, np.array([0.0, 0.0, 1.0 if comp > 0 else -1.0]), pts, normals)
-    if locked is not None and _principal_axis(locked.axis) == 2:
-        err = float(np.percentile(locked.distance(pts), 90))
-        if err <= max(8.0 * tol, 0.25):
-            return locked
-    return _cone_about_vertical(pts, centre, tol)
+    if abs(comp) > 1e-8:
+        z_mid = float(np.median(pts[:, 2]))
+        origin = np.asarray(surface.point if isinstance(surface, Cylinder) else surface.apex, float)
+        cone = _accept_vertical_cone(
+            pts, origin + ((z_mid - float(origin[2])) / comp) * direction, tol, refine=True)
+        if cone is not None:
+            options.append(("axis", cone))
+    if options:
+        return options
+    cone = _accept_vertical_cone(pts, _vertical_cone_centre(pts), tol, refine=False)
+    if cone is None:
+        return []
+    return [("grid", cone)]
+
+
+def _choose_vertical_cones(options, tol: float):
+    """One cone per patch, sharing the wall-tangent radius when one exists."""
+    if not options:
+        return []
+    z0 = min(float(np.min(pts[:, 2])) for _opts, pts in options)
+    wall = []
+    for opts, _pts in options:
+        for kind, cone in opts:
+            if kind == "wall":
+                wall.append(_radius_at(cone, z0))
+                break
+    pool = wall or [_radius_at(cone, z0) for opts, _pts in options for _kind, cone in opts]
+    target = float(np.median(pool))
+    limit = max(4.0 * tol, 0.35)
+    chosen = []
+    for opts, pts in options:
+        # The wall bisector is the tangent axis. A free-axis fit of a short
+        # arc can sit inside the same band at a drifted radius and pull the
+        # shared value off. Keep the bisector when it already agrees.
+        walls = [cone for kind, cone in opts
+                 if kind == "wall" and abs(_radius_at(cone, z0) - target) <= limit]
+        if walls:
+            chosen.append(walls[0])
+            continue
+        near = [cone for _kind, cone in opts if abs(_radius_at(cone, z0) - target) <= limit]
+        group = near or [cone for _kind, cone in opts]
+
+        def miss(cone, pts=pts):
+            return (abs(_radius_at(cone, z0) - target),
+                    float(np.percentile(cone.distance(pts), 90)))
+
+        chosen.append(min(group, key=miss))
+    return chosen
 
 
 def extract_extrusion(m: trimesh.Trimesh, regions, tol: float) -> dict:
@@ -4157,6 +4373,7 @@ def extract_extrusion(m: trimesh.Trimesh, regions, tol: float) -> dict:
     # does not fit, and the cone does.
     replaced = []
     try:
+        leaned = []
         for r in regions:
             s = r.surface
             if isinstance(s, Sphere):
@@ -4166,15 +4383,19 @@ def extract_extrusion(m: trimesh.Trimesh, regions, tol: float) -> dict:
             if isinstance(s, (Cylinder, Cone)) and _principal_axis(s.axis) is None:
                 pts = m.vertices[np.unique(m.faces[r.faces])] if len(r.faces) else np.zeros((0, 3))
                 cyl = fit_principal_cylinder(pts, tol)
-                if cyl is None:
-                    cone = _vertical_cone_on(m, r, tol)
-                    if cone is None:
-                        raise Unsupported("curved surface whose axis is not aligned with X, Y or Z")
+                if cyl is not None:
                     replaced.append((r, s))
-                    r.surface = cone
+                    r.surface = cyl
                     continue
-                replaced.append((r, s))
-                r.surface = cyl
+                options = _cone_options(m, r, tol, regions)
+                if not options:
+                    raise Unsupported("curved surface whose axis is not aligned with X, Y or Z")
+                leaned.append((r, s, options, pts))
+        if leaned:
+            chosen = _choose_vertical_cones([(opts, pts) for _r, _s, opts, pts in leaned], tol)
+            for (region, old, _opts, _pts), cone in zip(leaned, chosen):
+                replaced.append((region, old))
+                region.surface = cone
         failures = []
         for axis in (0, 1, 2):
             try:
