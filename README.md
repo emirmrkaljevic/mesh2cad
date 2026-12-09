@@ -16,7 +16,7 @@ Hackaday covered it, and all 6 Original Prusa i3 MK3S printed parts in the test 
 pip install mesh2cad
 ```
 
-The `mcp` extra adds the server, the `cadquery` extra lets mesh2cad run and check a generated script, and the separate OpenSCAD and FreeCAD programs are covered in [Install](docs/install.md).
+The `mcp` extra adds the server, the `cadquery` extra lets mesh2cad run and check a generated script, and the separate OpenSCAD and FreeCAD programs are covered in [Install](docs/install.md). On Ubuntu or Debian, where pip refuses to install into the system Python, use `pipx install mesh2cad` or a venv.
 
 ## Quick start
 
