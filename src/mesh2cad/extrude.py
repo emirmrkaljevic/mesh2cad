@@ -27,7 +27,10 @@ ending on a plane perpendicular to Z, adds ``boss_N_top_d`` (the free end).
 ``boss_N_top_d``. A flat-bottom hole whose circle lies inside one of those
 bosses, opening on the free end, keeps ``hole_N_d`` and adds
 ``hole_N_depth``, measured from that end. The floor may sit inside the boss
-or inside the plate. A cone on that floor stays refused.
+or inside the plate. A drill point on that floor, or on a blind hole that
+opens on the top or bottom face of the extrusion, adds ``hole_N_tip_angle``
+(the included angle, degrees). ``hole_N_depth`` stays the cylindrical part.
+A cone on the inner end that does not close to a point stays refused.
 When every
 vertical corner of a Z extrusion, convex and concave, shares one radius, that
 radius is ``outline_fillet_r`` and ``outline`` stays the sharp polygon the
@@ -51,8 +54,9 @@ import numpy as np
 import trimesh
 
 from .fit import Cone, Cylinder, Plane, Sphere, fit_principal_cylinder
-from .parametric import (Segment, Unsupported, _boss_wall_radius, _nice,
-                         _plain_or_counterbore, _principal_axis, _snap, real_taper)
+from .parametric import (Segment, Unsupported, _boss_wall_radius, _loose_axis,
+                         _nice, _plain_or_counterbore, _principal_axis, _snap,
+                         real_taper)
 from .segment import _angular_gap, _partial_span
 
 # Right-handed profile coordinates, in the order stored in ``outline``.
@@ -2353,6 +2357,87 @@ def _narrows_inward(cone, opens_high: bool, gap: float) -> bool:
     return high + gap < low
 
 
+def _closes_to_a_point(cone, gap: float) -> bool:
+    """True when the narrow end of ``cone`` is the apex, not a flat frustum.
+
+    A noisy apex sits a few tenths off the fitted point. A truncated cone,
+    such as a chamfer on the inner end, stays wide there.
+    """
+    ra, rb = float(cone.ra), float(cone.rb)
+    wide = max(ra, rb)
+    narrow = min(ra, rb)
+    if wide <= gap or narrow > 0.35 * wide:
+        return False
+    surface = getattr(cone, "cone", None)
+    if surface is not None and _principal_axis(surface.axis) == 2:
+        apex_z = float(np.asarray(surface.apex, float)[2])
+        narrow_z = float(cone.za if ra <= rb else cone.zb)
+        if abs(narrow_z - apex_z) <= max(2.0 * gap, 0.5):
+            return True
+    return narrow <= gap
+
+
+def _drill_cylinder_and_tip(segs, gap: float) -> dict | None:
+    """One cylinder plus a cone that closes to a point on its inner end.
+
+    ``depth`` is the cylindrical length. ``from`` is +1 when the high end is
+    the mouth. ``tip_z`` is the apex. None when this is a countersink, a
+    through-hole, or a cone that does not come to a point.
+    """
+    cones = [seg for seg in segs if getattr(seg, "kind", "cylinder") == "cone"]
+    cylinders = [seg for seg in segs if getattr(seg, "kind", "cylinder") == "cylinder"]
+    if len(cones) != 1 or len(cylinders) != 1:
+        return None
+    cone, wall = cones[0], cylinders[0]
+    if not _closes_to_a_point(cone, gap):
+        return None
+    if float(cone.ra) <= float(cone.rb):
+        wide_z, wide_r, tip_z = float(cone.zb), float(cone.rb), float(cone.za)
+    else:
+        wide_z, wide_r, tip_z = float(cone.za), float(cone.ra), float(cone.zb)
+    if abs(wide_r - float(wall.ra)) > max(gap, 0.35):
+        return None
+    # Noise pushes the cylinder and the cone across the junction, so the two
+    # recorded ends overlap instead of meeting. The junction is their middle.
+    za, zb = float(wall.za), float(wall.zb)
+    join = max(float(gap), 0.6)
+    if abs(wide_z - za) <= abs(wide_z - zb):
+        inner_end, mouth = za, zb
+        opens_high = True
+    else:
+        inner_end, mouth = zb, za
+        opens_high = False
+    if abs(wide_z - inner_end) > join:
+        return None
+    inner = 0.5 * (wide_z + inner_end)
+    if opens_high and not tip_z < inner - 0.5 * gap:
+        return None
+    if not opens_high and not tip_z > inner + 0.5 * gap:
+        return None
+    depth = abs(mouth - inner)
+    if depth <= gap:
+        return None
+    angle = _csk_angle(cone)
+    if angle is None or angle <= 0.0 or angle >= 180.0:
+        return None
+    return {
+        "d": 2.0 * float(wall.ra),
+        "depth": float(depth),
+        "from": 1 if opens_high else -1,
+        "tip_angle": float(angle),
+        "mouth": float(mouth),
+        "tip_z": float(tip_z),
+    }
+
+
+def _tip_is_short(pointed: dict, origin: float, top: float, gap: float) -> bool:
+    """The apex stays short of the far face of the plate."""
+    tip = float(pointed["tip_z"])
+    if pointed["from"] > 0:
+        return tip > float(origin) + gap
+    return tip < float(top) - gap
+
+
 def _drill_point_on_boss(segs, point, bosses, origin, length, gap) -> bool:
     """A cone closes the inner end of a hole that opens on a boss free end.
 
@@ -2410,11 +2495,39 @@ def _hole_in_z_boss(segs, point, bosses, origin, length, gap, mesh=None, regs=()
 
     ``{"kind": "through", "boss": n}`` comes out the far end. ``{"kind":
     "blind", ...}`` opens on the free end and stops inside the boss or inside
-    the plate. ``boss`` is 1-based. A hole that enters from the plate bottom
-    and stops inside a top boss stays refused. A cone on the inner end of a
-    free-end hole is a drill point and stays refused.
+    the plate. ``boss`` is 1-based. A cone that closes to a point on that
+    inner end is a drill point: ``tip_angle`` is the included angle, and
+    ``depth`` stays the cylindrical part. A hole that enters from the plate
+    bottom and stops inside a top boss stays refused. A cone on the inner
+    end that does not close to a point stays refused.
     """
     if not bosses or not segs:
+        return None
+    pointed = _drill_cylinder_and_tip(segs, gap)
+    if pointed is not None:
+        host, kind = _boss_host(
+            (float(point[0]), float(point[1])), pointed["d"] / 2.0, bosses, gap)
+        if kind == "inside":
+            boss = bosses[host]
+            free, opens_high = _z_boss_free(boss, origin, length)
+            on_free = (
+                (opens_high and pointed["from"] > 0) or (not opens_high and pointed["from"] < 0)
+            ) and abs(pointed["mouth"] - free) <= gap
+            if not on_free:
+                raise Unsupported("a hole that stops inside a boss is not supported yet")
+            top = float(origin + length)
+            if not _tip_is_short(pointed, float(origin), top, gap):
+                raise Unsupported("a drill point on a blind hole breaks through the far face")
+            return {
+                "kind": "blind",
+                "boss": host + 1,
+                "depth": float(pointed["depth"]),
+                "from": int(pointed["from"]),
+                "d": float(pointed["d"]),
+                "tip_angle": float(pointed["tip_angle"]),
+            }
+        if kind != "clear":
+            raise Unsupported("a hole meets a boss but does not pass through it")
         return None
     if _drill_point_on_boss(segs, point, bosses, origin, length, gap):
         raise Unsupported("a drill point on a blind hole is not supported yet")
@@ -2476,6 +2589,39 @@ def _hole_in_z_boss(segs, point, bosses, origin, length, gap, mesh=None, regs=()
     if not opens_high and (za < float(origin) - gap or zb > top + gap):
         raise Unsupported("a hole that stops inside a boss is not supported yet")
     return None
+
+
+def _plate_drill_point(segs, point, bosses, origin, length, gap):
+    """A drill-point blind hole that opens on the top or bottom face.
+
+    None when the circle lies in a boss (that path is :func:`_hole_in_z_boss`)
+    or the mouth is not on a plate face. The apex has to stay short of the
+    far face. ``depth`` is the cylindrical part.
+    """
+    pointed = _drill_cylinder_and_tip(segs, gap)
+    if pointed is None:
+        return None
+    if bosses:
+        _host, kind = _boss_host(
+            (float(point[0]), float(point[1])), pointed["d"] / 2.0, bosses, gap)
+        if kind != "clear":
+            return None
+    top = float(origin + length)
+    origin = float(origin)
+    if pointed["from"] > 0:
+        if abs(pointed["mouth"] - top) > gap:
+            return None
+    elif abs(pointed["mouth"] - origin) > gap:
+        return None
+    if not _tip_is_short(pointed, origin, top, gap):
+        raise Unsupported("a drill point on a blind hole breaks through the far face")
+    return {
+        "kind": "blind",
+        "depth": float(pointed["depth"]),
+        "from": int(pointed["from"]),
+        "d": float(pointed["d"]),
+        "tip_angle": float(pointed["tip_angle"]),
+    }
 
 
 def _apply_cbore(feat, stepped):
@@ -2737,7 +2883,11 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
     top or bottom boss keeps ``hole_N_d`` and adds ``hole_N_depth``, measured
     from that end. The floor may sit inside the boss or inside the plate. A
     hole that enters from the plate bottom and stops inside a top boss is
-    refused. A cone on the inner end is a drill point and is refused.
+    refused. A drill point, a cone that closes to a point, is
+    ``hole_N_tip_angle``. ``hole_N_depth`` stays the cylindrical part. The
+    same point on a blind hole that opens on the top or bottom face of the
+    extrusion, and is not inside a boss, uses those names too. A cone on the
+    inner end that does not close to a point is refused.
     A round hole coaxial with a side boss, opening on the end face, is
     ``boss_N_hole_d``. ``boss_N_hole_depth`` is the blind depth from that
     face. A through hole has no depth: it leaves through the far side of the
@@ -2856,6 +3006,8 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
                 raise Unsupported("hole is outside the extruded outline")
             boss_hole = _hole_in_z_boss(
                 segs, pt, bosses, origin, length, gap, m, g["regs"], plane_coords[ax], ax, tol)
+            if boss_hole is None and ax == axis == 2:
+                boss_hole = _plate_drill_point(segs, pt, bosses, origin, length, gap)
             stepped = _plain_or_counterbore(segs, origin, origin + length, gap)
             if stepped is None and axis == 2:
                 stepped = _countersunk_through(segs, origin, origin + length, gap)
@@ -2888,7 +3040,10 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
                         feat[coord] = float(center[index])
                 feat["depth"] = float(boss_hole["depth"])
                 feat["from"] = int(boss_hole["from"])
-                feat["blind_boss"] = int(boss_hole["boss"])
+                if boss_hole.get("boss"):
+                    feat["blind_boss"] = int(boss_hole["boss"])
+                if "tip_angle" in boss_hole:
+                    feat["tip_angle"] = float(boss_hole["tip_angle"])
             holes.append(feat)
             continue
         host = _side_boss_for_hole(ax, pt, segs, bosses, _eps(tol, 0.35))
@@ -2956,6 +3111,66 @@ def profile_cutter(hole: dict, lang: str) -> tuple[str, str]:
     """``(start, length)`` of a through-hole cutter along its axis, past the ends by 1."""
     lo, hi = profile_extent(hole, lang)
     return f"({lo} - 1)", f"({hi} - ({lo}) + 2)"
+
+
+def _mouth_z_expr(hole: dict, lang: str) -> str:
+    """Z of the mouth of a blind Z hole, as a script expression.
+
+    A plate hole opens on ``extrude_0 + extrude_len`` or on ``extrude_0``.
+    A boss hole opens on the free end, and ``boss_N_side`` keeps that end
+    when the boss is moved to the other face.
+    """
+    if hole.get("blind_boss"):
+        boss = f"boss_{int(hole['blind_boss'])}"
+        if hole.get("from", 1) > 0:
+            return f"(extrude_0 + extrude_len + {boss}_h)"
+        if lang == "openscad":
+            return (f"(extrude_0 + ({boss}_side < 0 ? {boss}_side * {boss}_h "
+                    f": extrude_len + {boss}_h))")
+        return (f"(extrude_0 + ({boss}_side * {boss}_h if {boss}_side < 0 "
+                f"else extrude_len + {boss}_h))")
+    if hole.get("from", 1) > 0:
+        return "(extrude_0 + extrude_len)"
+    return "extrude_0"
+
+
+def profile_hole_cutter(hole: dict, name: str, lang: str) -> tuple[str, str]:
+    """``(start, length)`` of the cylindrical cutter for one profile hole."""
+    if hole.get("blind_boss"):
+        return profile_blind_cutter(hole, name, lang)
+    if "depth" in hole and "tip_angle" in hole:
+        depth = f"{name}_depth"
+        if hole.get("from", 1) > 0:
+            return f"((extrude_0 + extrude_len) - {depth})", f"({depth} + 1)"
+        return "(extrude_0 - 1)", f"({depth} + 1)"
+    return profile_cutter(hole, lang)
+
+
+def profile_tip_exprs(hole: dict, name: str, lang: str) -> tuple[str, str, str, str, str] | None:
+    """Drill-point cone as ``(height, start, length, r1, r2)``.
+
+    ``height`` is assigned to ``{name}_tip_h`` before the cutter. The cone
+    runs along +Z. ``r1`` is the radius at ``start``. The wide face meets the
+    inner end of the cylinder, so ``hole_N_depth`` stays the cylindrical
+    part and the point is extra. The length of the point is
+    ``(hole_N_d / 2) / tan(hole_N_tip_angle / 2)``.
+    """
+    if "tip_angle" not in hole:
+        return None
+    if lang == "openscad":
+        height = f"({name}_d / 2) / tan({name}_tip_angle / 2)"
+    else:
+        height = f"({name}_d / 2) / math.tan(math.radians({name}_tip_angle / 2))"
+    free = _mouth_z_expr(hole, lang)
+    depth = f"{name}_depth"
+    length = f"{name}_tip_h"
+    if hole.get("from", 1) > 0:
+        start = f"(({free}) - {depth} - {length})"
+        r1, r2 = "0", f"{name}_d / 2"
+    else:
+        start = f"(({free}) + {depth})"
+        r1, r2 = f"{name}_d / 2", "0"
+    return height, start, length, r1, r2
 
 
 def profile_blind_cutter(hole: dict, name: str, lang: str) -> tuple[str, str]:
@@ -3116,9 +3331,20 @@ def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
             P.append((f"{n}_csk_d", _nice(d["csk_d"], tol), f"countersink diameter at the {end} end"))
             # Half a degree, the same rounding the box vocabulary uses for this angle.
             P.append((f"{n}_csk_angle", _nice(d["csk_angle"], 0.5), "countersink angle"))
-        if "depth" in d and d.get("blind_boss"):
+        if "depth" in d and d.get("blind_boss") and "tip_angle" not in d:
             P.append((f"{n}_depth", _nice(d["depth"], tol),
                       f"blind depth from the free end of boss_{int(d['blind_boss'])}"))
+        elif "depth" in d and "tip_angle" in d:
+            if d.get("blind_boss"):
+                where = f"the free end of boss_{int(d['blind_boss'])}"
+            elif d.get("from", 1) > 0:
+                where = "the top face"
+            else:
+                where = "the bottom face"
+            P.append((f"{n}_depth", _nice(d["depth"], tol),
+                      f"cylindrical depth from {where}"))
+            P.append((f"{n}_tip_angle", _nice(d["tip_angle"], 0.5),
+                      "included angle of the drill point, degrees"))
         if "cbore_d" in d:
             end = f"{'+' if d.get('from', 1) > 0 else '-'}{d['axis']}"
             P.append((f"{n}_cbore_d", _nice(d["cbore_d"], tol), "counterbore diameter"))
@@ -3397,6 +3623,16 @@ def _matched_outline(m, low, high, axis, wall_planes, U, V, tol, round_corners, 
         curve_extra = list(low_c or []) + list(high_c or [])
     else:
         matched = _same_loops(low_poly, high_poly, tol)
+        if matched is None:
+            # A blind hole opens on one cap, so that cap has one more circle.
+            # The straight outline still has to be the same on both ends.
+            # Equal curve counts that fail to pair stay refused.
+            low_p, low_c = _loops_of(low_poly)
+            high_p, high_c = _loops_of(high_poly)
+            poly = _same_loops(low_p, high_p, tol) if low_p and high_p else None
+            if poly is not None and len(low_c or []) != len(high_c or []):
+                matched = poly
+                curve_extra = list(low_c or []) + list(high_c or [])
     if matched is None:
         # one end can be a single triangle fan that still yields the outline;
         # accept it when the other end agrees, otherwise say so
@@ -4363,6 +4599,27 @@ def _choose_vertical_cones(options, tol: float):
     return chosen
 
 
+def _cone_sliver(mesh, region, cones, tol: float) -> bool:
+    """Triangles of a cone that the fitter called a sphere.
+
+    A short drill point splits under 0.05 mm of noise. The patch is small
+    and lies on the cone, so it is not a spherical feature.
+    """
+    if region.area > max(40.0 * float(tol), 2.0) or not len(region.faces):
+        return False
+    verts = mesh.vertices[np.unique(mesh.faces[region.faces])]
+    if len(verts) < 3:
+        return False
+    near = max(4.0 * float(tol), 0.25)
+    for other in cones:
+        cone = other.surface
+        if _loose_axis(cone.axis) != 2:
+            continue
+        if float(np.median(cone.distance(verts))) <= near:
+            return True
+    return False
+
+
 def extract_extrusion(m: trimesh.Trimesh, regions, tol: float) -> dict:
     """Recognise one straight extrusion. Raises :class:`Unsupported` otherwise."""
     if any(r.surface is None for r in regions):
@@ -4372,9 +4629,13 @@ def extract_extrusion(m: trimesh.Trimesh, regions, tol: float) -> dict:
     # back afterwards. A drafted corner is a cone about Z instead: the cylinder
     # does not fit, and the cone does.
     replaced = []
+    cones = [r for r in regions if isinstance(r.surface, Cone)]
+    slivers = {id(r) for r in regions
+               if isinstance(r.surface, Sphere) and _cone_sliver(m, r, cones, tol)}
+    kept = [r for r in regions if id(r) not in slivers]
     try:
         leaned = []
-        for r in regions:
+        for r in kept:
             s = r.surface
             if isinstance(s, Sphere):
                 raise Unsupported("sphere faces are not supported yet")
@@ -4399,7 +4660,7 @@ def extract_extrusion(m: trimesh.Trimesh, regions, tol: float) -> dict:
         failures = []
         for axis in (0, 1, 2):
             try:
-                return _along(m, regions, tol, axis)
+                return _along(m, kept, tol, axis)
             except _Reject as e:
                 failures.append((axis, e))
         raise Unsupported(_summarize(failures))

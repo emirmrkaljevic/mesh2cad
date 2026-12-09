@@ -242,10 +242,11 @@ def test_edit_bottom_depth_follows_the_free_end(tmp_path):
         edit_script(str(script), {"hole_1_depth": 14}, output_path=str(tmp_path / "no.step"))
 
 
-def test_drill_point_in_a_top_boss_is_refused():
+def test_truncated_inner_cone_in_a_top_boss_is_refused():
+    """A cone that does not close to a point stays refused."""
     boss = _top_cylinder(6.0, 8.0, 10.0, 9.0)
     wall = cq.Solid.makeCylinder(2.0, 4.0, cq.Vector(10.0, 9.0, 10.0), cq.Vector(0, 0, 1))
-    tip = cq.Solid.makeCone(0.0, 2.0, 1.5, cq.Vector(10.0, 9.0, 8.5), cq.Vector(0, 0, 1))
+    tip = cq.Solid.makeCone(0.8, 2.0, 1.5, cq.Vector(10.0, 9.0, 8.5), cq.Vector(0, 0, 1))
     solid = (_plate().union(cq.Workplane().add(boss))
              .cut(cq.Workplane().add(wall)).cut(cq.Workplane().add(tip)))
     assert "a drill point on a blind hole is not supported yet" in _refuse(solid)

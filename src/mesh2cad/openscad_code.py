@@ -54,8 +54,8 @@ from pathlib import Path
 import trimesh
 
 from .extrude import (SIDE_FAR_SCAD, SIDE_WALL_SCAD, boss_base_z, boss_frustum_ends,
-                      cap_triangles, outline_fillet_limit, profile_blind_cutter,
-                      profile_cbore_cutter, profile_csk_exprs, profile_cutter,
+                      cap_triangles, outline_fillet_limit, profile_cbore_cutter,
+                      profile_csk_exprs, profile_hole_cutter, profile_tip_exprs,
                       profile_has_side_boss,
                       profile_has_side_through_hole, profile_parameters,
                       profile_point_lists, side_boss_hole_cut, side_boss_solid)
@@ -602,7 +602,7 @@ def _profile_param_lines(feats: dict, tol: float) -> list[str]:
             elif name.endswith("_csk_d"):
                 stem = name[: -len("_csk_d")]
                 slider = _slider(by_name.get(f"{stem}_d", 0.2), max(face, value), 0.1, value)
-            elif name.endswith("_csk_angle"):
+            elif name.endswith("_csk_angle") or name.endswith("_tip_angle"):
                 if 60.0 <= value <= 120.0:
                     slider = _slider(60.0, 120.0, 1.0, value)
                 elif 30.0 <= value <= 150.0:
@@ -825,11 +825,18 @@ def _profile_model(feats: dict) -> list[str]:
     heights = []
     for i, hole in enumerate(feats["holes"], 1):
         n = f"hole_{i}"
-        if hole.get("blind_boss"):
-            start, length = profile_blind_cutter(hole, n, "openscad")
-        else:
-            start, length = profile_cutter(hole, "openscad")
+        start, length = profile_hole_cutter(hole, n, "openscad")
         holes.append(_side_cylinder(n, hole, f"{n}_d", start, length))
+        tip = profile_tip_exprs(hole, n, "openscad")
+        if tip is not None:
+            height, tstart, tlen, r1, r2 = tip
+            heights.append(f"{n}_tip_h = {height};")
+            point = axis_point_expr(hole["axis"], n, tstart)
+            holes.append(
+                f"translate([{point}])\n"
+                f"  rotate({openscad_axis_rotate(hole['axis'])})\n"
+                f"    cylinder(h={tlen}, r1={r1}, r2={r2});"
+            )
         if "cbore_d" in hole:
             c0, clen = profile_cbore_cutter(hole, n, "openscad")
             holes.append(_side_cylinder(n, hole, f"{n}_cbore_d", c0, clen))
