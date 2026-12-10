@@ -567,7 +567,7 @@ class Torus:
     radius and ``minor`` is the tube radius. ``inner`` is true when the
     cylinder meets the inner equator (``major - minor``): a boss-base fillet
     or a rounded hole rim. False when the cylinder meets the outer equator
-    (``major + minor``): the floor of a blind hole.
+    (``major + minor``): the floor of a blind hole, or the round on the free end of a boss.
     """
 
     axis: np.ndarray

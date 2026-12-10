@@ -179,6 +179,8 @@ def segment(m: trimesh.Trimesh, tol: float, angle_deg: float = 20.0,
             if cones:
                 out = _merge_cones(m, out, tol)
             reclaimed = _reclaim_faceted_cylinders(m, out, tol)
+            # Subdivided cylinder facets are coplanar patches, not one triangle.
+            reclaimed = _reclaim_faceted_cylinders(m, reclaimed, tol, min_faces=5, max_faces=48)
             if len(reclaimed) != len(out):
                 out = _merge_cylinders(m, reclaimed, tol, adjacent_only=True)
     if cylinders:
@@ -2319,16 +2321,19 @@ def _open_cylinder(m, region):
     return _angular_gap(cyl.axis, cyl.point, pts) > np.radians(40.0)
 
 
-def _reclaim_faceted_cylinders(m, regs, tol):
+def _reclaim_faceted_cylinders(m, regs, tol, min_faces: int = 1, max_faces: int = 4):
     """Turn a ring of single-facet planes back into one cylinder.
 
     A chamfer cuts a hole wall into a band of triangles. Each triangle is a
     plane, so the cone beside it sees dozens of neighbours instead of the
     wall. Face centres of a real tessellation sit on the cylinder; centres
-    of a flat polygon do not, and those stay planes.
+    of a flat polygon do not, and those stay planes. A subdivided facet is
+    one coplanar patch of more than four triangles. That pass stays separate
+    so those patches do not join the one-triangle shards of a round.
     """
     small = {i for i, r in enumerate(regs)
-             if isinstance(r.surface, Plane) and 0 < r.area < 0.01 * m.area and len(r.faces) <= 4}
+             if isinstance(r.surface, Plane) and 0 < r.area < 0.01 * m.area
+             and min_faces <= len(r.faces) <= max_faces}
     if len(small) < 8:
         return regs
     label = -np.ones(len(m.faces), int)
@@ -3028,7 +3033,8 @@ def _claim_tori(m, nb, regs, tol):
     """Rebuild a plane-cylinder fillet as one torus, tangent to both.
 
     The fillet is a quarter torus: inner equator for a boss base or a rounded
-    hole rim, outer equator for the floor of a blind hole. A chamfer is the
+    hole rim, outer equator for the floor of a blind hole or the free end of a
+    boss. A chamfer is the
     straight chord of that quarter and does not pass the residual test. A
     miss returns ``regs`` unchanged.
     """
@@ -3043,7 +3049,18 @@ def _claim_tori(m, nb, regs, tol):
         caps = []
         for i, reg in enumerate(regs):
             if isinstance(reg.surface, Plane) and abs(float(reg.surface.normal @ axis)) > 0.96:
-                if reg.area >= 0.012 * total:
+                # The free end of a boss is a disk. Next to the plate it is
+                # under 1.2% of the part, and it is still the tangent plane.
+                end = math.pi * float(Rc) * float(Rc)
+                on_axis = False
+                if reg.area >= max(2.0, 0.015 * end) and reg.area < 0.012 * total:
+                    cens = m.triangles_center[reg.faces]
+                    _h, rho = _axis_polar(axis, origin, cens)
+                    # Triangle centres of the free-end disk sit near R - r, which
+                    # is still inside this cylinder. A plate face is not.
+                    on_axis = (float(np.median(rho)) <= float(Rc)
+                               and float(np.percentile(rho, 95)) <= float(Rc) * 1.05)
+                if reg.area >= 0.012 * total or on_axis:
                     caps.append((i, reg.surface, False))
             elif isinstance(reg.surface, Sphere) and 0 < reg.area < 0.2 * total:
                 pl = _disk_plane(m, reg, axis, origin, tol)

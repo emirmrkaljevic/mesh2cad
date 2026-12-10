@@ -21,8 +21,10 @@ two cylinders (``slot_N_len``, ``slot_N_w``, ``slot_N_angle``, and
 ``slot_N_depth`` when the floor is blind).
 A quarter-torus fillet on a vertical boss or hole is a revolved
 square-minus-quarter-circle: ``boss_N_fillet`` added at the base of a boss,
+``boss_N_top_r`` cut from the free end of a straight cylinder boss,
 ``hole_N_rim_r`` and ``hole_N_bot_rim_r`` cut from a hole rim, and
-``hole_N_floor_r`` added back where a blind floor meets the wall. A straight
+``hole_N_floor_r`` added back where a blind floor meets the wall. A free-end
+round on a cone frustum stays refused. A straight
 extrusion is ``linear_extrude`` of ``polygon(outline)``. A drafted Z extrusion
 is a polyhedron between that outline and the same outline offset inward by
 ``extrude_len * tan(extrude_draft)``. Vertical corners of
@@ -227,6 +229,15 @@ def _customizer_range(name: str, value: float, by_name: dict[str, float]) -> str
     if boss_fillet:
         height = by_name.get(f"boss_{boss_fillet}_h", value)
         return _slider(0.0, height - 0.05, 0.1, value, floor_hi=True)
+    boss_top = _indexed(name, "boss_", "_top_r")
+    if boss_top:
+        height = by_name.get(f"boss_{boss_top}_h", value)
+        radius = by_name.get(f"boss_{boss_top}_d", value * 2.0) / 2.0
+        cap = min(height, radius)
+        base = by_name.get(f"boss_{boss_top}_fillet")
+        if base is not None:
+            cap = min(cap, height - base)
+        return _slider(0.0, cap - 0.05, 0.1, value, floor_hi=True)
     chamfer = _indexed(name, "boss_", "_chamfer")
     if chamfer:
         cap = min(by_name[f"boss_{chamfer}_h"], by_name[f"boss_{chamfer}_d"] / 2.0)
@@ -409,8 +420,27 @@ def _solids(feats: dict, tol: float) -> list[str]:
     return solids
 
 
-def _cuts(feats: dict) -> list[str]:
+def _boss_top_rounds(feats: dict) -> list[str]:
+    """Material a free-end round removes from a straight cylinder boss."""
     cuts = []
+    for i, d in enumerate(feats["bosses"], 1):
+        if "top_r" not in d or d.get("axis", "Z") != "Z":
+            continue
+        n = f"boss_{i}"
+        cuts.append(
+            f"translate([{n}_x, {n}_y, top + {n}_h - {n}_top_r])\n"
+            f"  rotate_extrude() // round on the free end of the boss\n"
+            f"    translate([{n}_d / 2 - {n}_top_r, 0])\n"
+            f"      difference() {{\n"
+            f"        square([{n}_top_r + 0.02, {n}_top_r + 0.02]);\n"
+            f"        circle(r={n}_top_r);\n"
+            f"      }}"
+        )
+    return cuts
+
+
+def _cuts(feats: dict) -> list[str]:
+    cuts = _boss_top_rounds(feats)
     for prefix, kind in iter_box_patterns(feats):
         cuts.append(openscad_pattern_cut(prefix, kind))
     for i, d in enumerate(feats["holes"], 1):

@@ -73,7 +73,7 @@ def to_cadquery(input_path: str, output_path: str | None = None, tol: float | No
     hole_row_1_pitch, hole_grid_1_nx, hole_grid_1_pitch_x, hole_circle_1_n,
     hole_circle_1_r), a straight obround slot along Z
     (slot_1_len, slot_1_w, slot_1_x, slot_1_y, slot_1_angle, and slot_1_depth when the slot is blind), a fillet at the base of a vertical
-    boss (boss_N_fillet), a
+    boss (boss_N_fillet), a round on the free end of a straight vertical boss (boss_N_top_r), a
     round on a vertical hole rim (hole_N_rim_r, hole_N_bot_rim_r) and a
     blind-hole floor fillet (hole_N_floor_r), a straight extrusion of a 2D
     outline along X, Y, or Z (round bosses on the top face of a Z
@@ -115,10 +115,10 @@ def to_openscad(input_path: str, output_path: str | None = None, tol: float | No
     bolt circle of plain Z through-holes (hole_row_1_n, hole_row_1_pitch,
     hole_grid_1_nx, hole_circle_1_n, hole_circle_1_r), a straight
     obround slot along Z (slot_1_len, slot_1_w, slot_1_angle, and slot_1_depth when the slot is blind), a quarter-torus
-    fillet on a vertical boss or hole (boss_N_fillet, hole_N_rim_r,
+    fillet on a vertical boss or hole (boss_N_fillet, boss_N_top_r, hole_N_rim_r,
     hole_N_floor_r), a straight extrusion of a 2D outline (round bosses on the top face of a Z extrusion are boss_N_d, boss_N_h, boss_N_x, boss_N_y, and boss_N_top_d when the boss is a cone frustum; a boss on the bottom face adds boss_N_side = -1 along -Z, and a frustum there also has boss_N_top_d; a blind hole from the free end of a top or bottom boss keeps hole_N_d and adds hole_N_depth; a drill point on a blind Z hole adds hole_N_tip_angle (included angle, degrees) and hole_N_depth stays the cylindrical depth; a round boss on a flat side wall is boss_N_d, boss_N_h, boss_N_z, boss_N_dir (1 along +X, -1 along -X, 2 along +Y, -2 along -Y), and boss_N_y or boss_N_x, and boss_N_top_d when that boss is a cone frustum; a coaxial round hole along that boss is boss_N_hole_d, and boss_N_hole_depth when the hole is blind from the end face; a vertical countersink on that Z extrusion is hole_N_csk_d and hole_N_csk_angle; vertical corners of that Z extrusion that share one radius are outline_fillet_r), and a small boolean
     of those extrusions. Parameter names match the CadQuery script
-    (hole_1_d, hole_row_1_n, hole_circle_1_r, slot_1_len, boss_1_h, fillet_r, edge_fillet_r, leg_x, base_hole_1_d, boss_1_fillet, extrude_len, ...). Edit one and
+    (hole_1_d, hole_row_1_n, hole_circle_1_r, slot_1_len, boss_1_h, fillet_r, edge_fillet_r, leg_x, base_hole_1_d, boss_1_fillet, boss_1_top_r, extrude_len, ...). Edit one and
     render in OpenSCAD. Returns the parameters, whether the openscad CLI
     verified the script against the mesh, and the measured deviation when it
     did. Without the openscad program the script is still written and verified
@@ -148,10 +148,10 @@ def to_freecad(input_path: str, output_path: str | None = None, tol: float | Non
     bolt circle of plain Z through-holes (hole_row_1_n, hole_row_1_pitch,
     hole_grid_1_nx, hole_circle_1_n, hole_circle_1_r), a straight
     obround slot along Z (slot_1_len, slot_1_w, slot_1_angle, and slot_1_depth when the slot is blind), a quarter-torus
-    fillet on a vertical boss or hole (boss_N_fillet, hole_N_rim_r,
+    fillet on a vertical boss or hole (boss_N_fillet, boss_N_top_r, hole_N_rim_r,
     hole_N_floor_r), a straight extrusion of a 2D outline (round bosses on the top face of a Z extrusion are boss_N_d, boss_N_h, boss_N_x, boss_N_y, and boss_N_top_d when the boss is a cone frustum; a boss on the bottom face adds boss_N_side = -1 along -Z, and a frustum there also has boss_N_top_d; a blind hole from the free end of a top or bottom boss keeps hole_N_d and adds hole_N_depth; a drill point on a blind Z hole adds hole_N_tip_angle (included angle, degrees) and hole_N_depth stays the cylindrical depth; a round boss on a flat side wall is boss_N_d, boss_N_h, boss_N_z, boss_N_dir (1 along +X, -1 along -X, 2 along +Y, -2 along -Y), and boss_N_y or boss_N_x, and boss_N_top_d when that boss is a cone frustum; a coaxial round hole along that boss is boss_N_hole_d, and boss_N_hole_depth when the hole is blind from the end face; a vertical countersink on that Z extrusion is hole_N_csk_d and hole_N_csk_angle; vertical corners of that Z extrusion that share one radius are outline_fillet_r), and a small boolean
     of those extrusions. Parameter names match the CadQuery script
-    (hole_1_d, hole_row_1_n, hole_circle_1_r, slot_1_len, boss_1_h, fillet_r, edge_fillet_r, leg_x, base_hole_1_d, boss_1_fillet, extrude_len, ...). Edit one and run the
+    (hole_1_d, hole_row_1_n, hole_circle_1_r, slot_1_len, boss_1_h, fillet_r, edge_fillet_r, leg_x, base_hole_1_d, boss_1_fillet, boss_1_top_r, extrude_len, ...). Edit one and run the
     macro in FreeCAD, or with freecadcmd. Returns the parameters, whether
     freecadcmd verified the macro against the mesh, and the measured deviation
     when it did. Without freecadcmd the same deviation and volume check is

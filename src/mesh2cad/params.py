@@ -646,11 +646,40 @@ def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
         return
     fillet = re.fullmatch(r"boss_(\d+)_fillet", name)
     if fillet:
-        height = scalars.get(f"boss_{fillet.group(1)}_h")
+        idx = fillet.group(1)
+        height = scalars.get(f"boss_{idx}_h")
         if height is not None and value >= height - 1e-9:
             raise GeometryError(
                 f"{name}={format_number(value)} is at least the boss height "
                 f"({format_number(height)} mm)"
+            )
+        top = scalars.get(f"boss_{idx}_top_r")
+        if top is not None and height is not None and value + float(top) >= height - 1e-9:
+            raise GeometryError(
+                f"{name}={format_number(value)} and boss_{idx}_top_r={format_number(top)} "
+                f"do not both fit in the boss height ({format_number(height)} mm)"
+            )
+        return
+    top_r = re.fullmatch(r"boss_(\d+)_top_r", name)
+    if top_r:
+        idx = top_r.group(1)
+        height = scalars.get(f"boss_{idx}_h")
+        diameter = scalars.get(f"boss_{idx}_d")
+        if diameter is not None and value >= diameter / 2.0 - 1e-9:
+            raise GeometryError(
+                f"{name}={format_number(value)} is at least half of boss_{idx}_d "
+                f"({format_number(diameter / 2.0)} mm)"
+            )
+        if height is not None and value > height + 1e-9:
+            raise GeometryError(
+                f"{name}={format_number(value)} is greater than the boss height "
+                f"({format_number(height)} mm)"
+            )
+        base = scalars.get(f"boss_{idx}_fillet")
+        if base is not None and height is not None and value + float(base) >= height - 1e-9:
+            raise GeometryError(
+                f"{name}={format_number(value)} and boss_{idx}_fillet={format_number(base)} "
+                f"do not both fit in the boss height ({format_number(height)} mm)"
             )
         return
     matched = re.fullmatch(r"boss_(\d+)_(chamfer|chamfer_h|chamfer_w|draft_deg)", name)

@@ -11,8 +11,10 @@ Supported parts:
   after that fillet when its wall clears the rounds (the eight corner spheres
   stay part of ``edge_fillet_r``), a quarter-torus
   fillet on a vertical boss or hole: ``boss_N_fillet`` at the base of a straight
-  boss, ``hole_N_rim_r`` / ``hole_N_bot_rim_r`` on a through-hole rim, and
-  ``hole_N_floor_r`` where a blind-hole floor meets the wall, and an L-bracket
+  boss, ``boss_N_top_r`` on the free end of a straight cylinder boss,
+  ``hole_N_rim_r`` / ``hole_N_bot_rim_r`` on a through-hole rim, and
+  ``hole_N_floor_r`` where a blind-hole floor meets the wall. A free-end round
+  on a cone frustum stays refused, and an L-bracket
   extruded along Z whose vertical edges, including the inner corner, share one
   radius (``fillet_r``, with outer sizes ``base_x`` / ``base_y`` / ``base_t``
   and leg thicknesses ``leg_x`` / ``leg_y``), plus round through-holes in the
@@ -974,9 +976,9 @@ def _apply_torus_fillets(stacks, tori, plane_coords, tol: float) -> None:
             )
         seg, end, plane_c, st = match
         if st.outward:
-            if not torus.inner:
-                raise Unsupported("torus on a boss is not a base fillet")
-            kind = "boss"
+            # Inner equator: the concave fillet where the boss meets the plate.
+            # Outer equator: the convex round on the free end.
+            kind = "boss" if torus.inner else "top"
         else:
             kind = "floor" if not torus.inner else "rim"
         if end == "za":
@@ -984,6 +986,10 @@ def _apply_torus_fillets(stacks, tori, plane_coords, tol: float) -> None:
         else:
             seg.zb = plane_c
         if seg.za > seg.zb:
+            if seg.fillets and st.outward:
+                raise Unsupported(
+                    "a base fillet and a free-end round do not both fit on this boss"
+                )
             raise Unsupported("torus fillet reverses its cylinder")
         seg.fillets[end] = (minor, kind)
 
@@ -1007,18 +1013,37 @@ def _hole_fillets(seg, hole: dict) -> None:
 
 
 def _boss_fillet(seg, from_sign: int, boss: dict) -> None:
-    """Copy a base fillet onto a boss. A round on the free end is refused."""
+    """Copy a base fillet and a free-end round onto a straight boss.
+
+    The free-end round is the convex quarter torus (outer equator) on a
+    straight cylinder. A cone, a chamfer, or a draft is refused earlier,
+    while the torus is matched to that profile. An inner torus on the free
+    end is not that round and stays refused.
+    """
     base = "za" if from_sign > 0 else "zb"
     free = "zb" if base == "za" else "za"
-    if seg.fillets.get(free):
-        raise Unsupported("round on the free end of a boss is not supported yet")
+    free_info = seg.fillets.get(free)
+    if free_info:
+        radius, kind = free_info
+        if kind != "top":
+            raise Unsupported("round on the free end of a boss is not supported yet")
+        if boss.get("axis", "Z") != "Z":
+            raise Unsupported(
+                "round on the free end of a boss whose axis is not Z is not supported yet"
+            )
+        boss["top_r"] = radius
     info = seg.fillets.get(base)
-    if not info:
-        return
-    radius, kind = info
-    if kind != "boss":
-        raise Unsupported("torus on a boss is not a base fillet")
-    boss["fillet"] = radius
+    if info:
+        radius, kind = info
+        if kind != "boss":
+            raise Unsupported("torus on a boss is not a base fillet")
+        boss["fillet"] = radius
+    if "top_r" in boss and "fillet" in boss:
+        height = float(boss["h"])
+        if float(boss["top_r"]) + float(boss["fillet"]) >= height - 1e-9:
+            raise Unsupported(
+                "a base fillet and a free-end round do not both fit on this boss"
+            )
 
 
 def cadquery_axis_dir(axis: str) -> str:
@@ -1334,6 +1359,9 @@ def _feature_volume(feats: dict) -> float:
             v += cyl(radius, height)
         if "fillet" in boss:
             v += quarter_ring_volume(radius, float(boss["fillet"]), True)
+        if "top_r" in boss:
+            # The round removes the outer corner, inside the cylinder wall.
+            v -= quarter_ring_volume(radius, float(boss["top_r"]), False)
     for hole in feats["holes"]:
         radius = float(hole["d"]) / 2.0
         ax = hole.get("axis", "Z")
@@ -2069,6 +2097,8 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
             p(f"{n}_h", d["h"], "height")
             if "fillet" in d:
                 p(f"{n}_fillet", d["fillet"], "fillet at the base")
+            if "top_r" in d:
+                p(f"{n}_top_r", d["top_r"], "round on the free end")
             p(f"{n}_x", d["x"])
             p(f"{n}_y", d["y"])
             if "top_d" in d:
