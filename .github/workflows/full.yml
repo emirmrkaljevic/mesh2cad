@@ -29,6 +29,7 @@ jobs:
               tests/test_seams.py
               tests/test_io_cli.py
               tests/test_slots.py
+              tests/test_blind_slots.py
               tests/test_bolt_circles.py
               tests/test_hole_patterns.py
               tests/test_bracket_holes.py

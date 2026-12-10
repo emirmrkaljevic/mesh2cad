@@ -1,7 +1,7 @@
 """Obround through-slots on a plate, as slot_N_* parameters.
 
 Fixtures are built here. A rectangular opening stays a cutout. A round hole
-stays hole_N_*. A blind stadium is not written as a through-slot.
+stays hole_N_*. A blind stadium is slot_N_depth, not a through-slot.
 """
 import math
 import re
@@ -258,14 +258,22 @@ def test_round_hole_and_rectangular_slot_are_not_obrounds():
     assert "slot2D" not in code
 
 
-def test_blind_slot_is_not_forced():
+def test_blind_slot_is_not_a_through_slot():
+    """The halfway stadium is slot_1_depth, not a cutter through the plate."""
     ref = to_mesh(plate_blind_slot())
     res = convert_mesh(ref, tol=0.01, with_report=False)
-    with pytest.raises(Unsupported) as raised:
-        to_cadquery(res.mesh, res.regions, res.tol)
-    message = str(raised.value)
-    assert "slot_" not in message
-    assert message
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= 0.1
+    assert q["volume_error_pct"] <= 1.0
+    params = _params(code)
+    assert params["slot_1_len"] == pytest.approx(16.0)
+    assert params["slot_1_w"] == pytest.approx(6.0)
+    assert params["slot_1_depth"] == pytest.approx(3.0)
+    assert "top - slot_1_depth" in code
+    assert "extrude(base_t + 2)" not in code
+    solid = run_script(code)
+    removed = _slot_area(16.0, 6.0) * 3.0
+    assert abs(solid.volume) == pytest.approx(60 * 40 * 6 - removed, rel=0.002)
 
 
 def test_unequal_ends_are_not_one_slot():

@@ -14,9 +14,9 @@ the foot or the upright is cut after that fillet, ``base_hole_N_d`` /
 loop over ``hole_row_N_*`` (or ``base_hole_row_N_*`` / ``leg_hole_row_N_*``).
 An axis-aligned rectangle of them is ``hole_grid_N_*``. Equally spaced holes
 on one circle are ``hole_circle_N_*`` (``hole_circle_N_r`` is the pitch-circle
-radius). Holes that do not fit stay ``hole_N_*``. A straight obround through-slot along Z is
+radius). Holes that do not fit stay ``hole_N_*``. A straight obround slot along Z is
 ``slot_N_len``, ``slot_N_w``, and ``slot_N_angle``, cut as two cylinders
-and the bar between them. A quarter-torus fillet on a vertical boss
+and the bar between them. A blind slot adds ``slot_N_depth``. A quarter-torus fillet on a vertical boss
 or hole (``boss_N_fillet``, ``hole_N_rim_r``, ``hole_N_bot_rim_r``,
 ``hole_N_floor_r``). Vertical corners of a Z extrusion that share one
 radius are ``makeFillet(outline_fillet_r, ...)`` on the edges parallel to Z.
@@ -461,8 +461,8 @@ def _render_box(feats: dict, tol: float, source: str | None) -> str:
         if "floor_r" in d:
             floor_z = f"top - {n}_depth" if d.get("floor_end", "low") == "low" else f"base_z0 + {n}_depth"
             body.append(_fc_fillet(f"{n}_x, {n}_y, {floor_z}", f"{n}_d / 2", f"{n}_floor_r"))
-    for i, _slot in enumerate(feats.get("slots") or (), 1):
-        body.append(freecad_slot_cut(f"slot_{i}"))
+    for i, slot in enumerate(feats.get("slots") or (), 1):
+        body.append(freecad_slot_cut(f"slot_{i}", slot))
     params = _number_lines(named_parameters(feats, tol), [])
     helpers = [_CIRCLE_EDGES] if _needs_circle_edges(feats) else []
     if feats.get("slots"):

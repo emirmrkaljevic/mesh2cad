@@ -1,4 +1,4 @@
-"""Straight obround (stadium) through-slots along Z, for the box vocabulary.
+"""Straight obround (stadium) slots along Z, for the box vocabulary.
 
 A slot is two round ends of one diameter and two straight walls between them.
 ``slot_N_len`` is the distance between the end centres, ``slot_N_w`` is the
@@ -8,11 +8,17 @@ slots are 0 (along +X) and 90 (along +Y). Another angle is kept when the same
 two ends and two walls still fit; the usual deviation gate decides whether
 the script is written.
 
+A through slot runs from the top face of the plate to the bottom face. A
+blind slot opens on one of those faces and stops on a flat floor.
+``slot_N_depth`` is the distance from the face it opens on to that floor.
+A through slot has no ``slot_N_depth``. Ends of different diameters are not
+one slot.
+
 The round ends are often a partial cylinder. On a clean tessellation they are
 a ring of flat facets instead, the same way a broken-out counterbore is. A
-pair is claimed only when both ends, both walls, and a through span along Z
-agree. Anything else is left alone, so a rectangular opening stays a cutout
-and a round hole stays ``hole_N_*``.
+pair is claimed only when both ends and both walls agree, and either they
+span the plate or they share one flat floor. Anything else is left alone, so
+a rectangular opening stays a cutout and a round hole stays ``hole_N_*``.
 """
 from __future__ import annotations
 
@@ -81,8 +87,12 @@ def _inward_bulge(m, faces, point, radius: float):
     return bulge / scale
 
 
-def _as_cap(m, region, tol: float, z0: float, z1: float, owners: dict):
-    """One round end, or None."""
+def _as_cap(m, region, tol: float, z0: float, z1: float, owners: dict, full_span: bool = True):
+    """One round end, or None.
+
+    ``full_span`` keeps a through slot, which has to meet both faces of the
+    plate. A blind end meets one face and stops on the floor.
+    """
     surf = region.surface
     if not isinstance(surf, Cylinder) or surf.radius <= max(2.0 * tol, 0.3):
         return None
@@ -99,8 +109,15 @@ def _as_cap(m, region, tol: float, z0: float, z1: float, owners: dict):
     if bulge is None:
         return None
     verts = m.vertices[np.unique(m.faces[faces])]
+    zlo = float(verts[:, 2].min())
+    zhi = float(verts[:, 2].max())
     zeps = max(6.0 * tol, 0.55)
-    if float(verts[:, 2].min()) > z0 + zeps or float(verts[:, 2].max()) < z1 - zeps:
+    touches_lo = zlo <= z0 + zeps
+    touches_hi = zhi >= z1 - zeps
+    if full_span:
+        if not touches_lo or not touches_hi:
+            return None
+    elif touches_lo == touches_hi or zhi - zlo <= max(8.0 * tol, 1.0):
         return None
     src, planes = set(), set()
     for face in faces:
@@ -113,7 +130,7 @@ def _as_cap(m, region, tol: float, z0: float, z1: float, owners: dict):
             planes.add(id(owner))
         elif isinstance(owner.surface, Cylinder):
             src.add(id(owner))
-    return {
+    cap = {
         "x": float(point[0]),
         "y": float(point[1]),
         "r": float(surf.radius),
@@ -123,6 +140,11 @@ def _as_cap(m, region, tol: float, z0: float, z1: float, owners: dict):
         "src": src,
         "planes": planes,
     }
+    if not full_span:
+        cap["zlo"] = zlo
+        cap["zhi"] = zhi
+        cap["from"] = 1 if touches_hi else -1
+    return cap
 
 
 def _owners(regions) -> dict:
@@ -144,6 +166,8 @@ def _merge_caps(caps: list[dict], tol: float) -> list[dict]:
                 continue
             if math.hypot(cap["x"] - group["x"], cap["y"] - group["y"]) > gtol:
                 continue
+            if ("from" in cap or "from" in group) and cap.get("from") != group.get("from"):
+                continue
             weight = group["area"] + cap["area"]
             group["x"] = (group["x"] * group["area"] + cap["x"] * cap["area"]) / weight
             group["y"] = (group["y"] * group["area"] + cap["y"] * cap["area"]) / weight
@@ -156,27 +180,35 @@ def _merge_caps(caps: list[dict], tol: float) -> list[dict]:
             group["faces"] = np.concatenate([group["faces"], cap["faces"]])
             group["src"] |= cap["src"]
             group["planes"] |= cap["planes"]
+            if "zlo" in cap:
+                group["zlo"] = min(group["zlo"], cap["zlo"])
+                group["zhi"] = max(group["zhi"], cap["zhi"])
             break
         else:
-            groups.append({
+            fresh = {
                 "x": cap["x"], "y": cap["y"], "r": cap["r"],
                 "bulge": np.asarray(cap["bulge"], float),
                 "faces": cap["faces"], "area": cap["area"],
                 "src": set(cap["src"]), "planes": set(cap["planes"]),
-            })
+            }
+            if "from" in cap:
+                fresh["from"] = cap["from"]
+                fresh["zlo"] = cap["zlo"]
+                fresh["zhi"] = cap["zhi"]
+            groups.append(fresh)
     return groups
 
 
-def _caps(m, regions, tol: float, z0: float, z1: float) -> list[dict]:
+def _caps(m, regions, tol: float, z0: float, z1: float, full_span: bool = True) -> list[dict]:
     owners = _owners(regions)
     found = []
     for region in regions:
-        cap = _as_cap(m, region, tol, z0, z1, owners)
+        cap = _as_cap(m, region, tol, z0, z1, owners, full_span)
         if cap is not None and cap["src"]:
             found.append(cap)
     if len(found) < 2:
         for arc in partial_arc_cylinders(m, regions, tol):
-            cap = _as_cap(m, arc, tol, z0, z1, owners)
+            cap = _as_cap(m, arc, tol, z0, z1, owners, full_span)
             if cap is not None:
                 found.append(cap)
     return _merge_caps(found, tol)
@@ -245,7 +277,8 @@ def _cluster_walls(cands, tol: float):
     return groups
 
 
-def _wall_ok(group, direction, mid, length: float, radius: float, z0: float, z1: float, tol: float) -> bool:
+def _wall_ok(group, direction, mid, length: float, radius: float, z0: float, z1: float, tol: float,
+             z_lo: float | None = None, z_hi: float | None = None) -> bool:
     verts = np.vstack(group["verts"])
     along = (verts[:, 0] - mid[0]) * direction[0] + (verts[:, 1] - mid[1]) * direction[1]
     lo, hi = np.percentile(along, [2.0, 98.0])
@@ -255,16 +288,19 @@ def _wall_ok(group, direction, mid, length: float, radius: float, z0: float, z1:
         return False
     if float(hi - lo) < 0.45 * length:
         return False
-    thick = z1 - z0
-    if group["area"] < 0.22 * length * thick:
+    lo_z = z0 if z_lo is None else float(z_lo)
+    hi_z = z1 if z_hi is None else float(z_hi)
+    thick = hi_z - lo_z
+    if thick <= 0.0 or group["area"] < 0.22 * length * thick:
         return False
     zeps = max(6.0 * tol, 0.6)
-    if float(verts[:, 2].min()) > z0 + zeps or float(verts[:, 2].max()) < z1 - zeps:
+    if float(verts[:, 2].min()) > lo_z + zeps or float(verts[:, 2].max()) < hi_z - zeps:
         return False
     return True
 
 
-def _pair(m, a: dict, b: dict, regions, z0: float, z1: float, tol: float):
+def _pair(m, a: dict, b: dict, regions, z0: float, z1: float, tol: float,
+          z_lo: float | None = None, z_hi: float | None = None):
     dx, dy = b["x"] - a["x"], b["y"] - a["y"]
     length = float(math.hypot(dx, dy))
     radius = 0.5 * (a["r"] + b["r"])
@@ -286,8 +322,10 @@ def _pair(m, a: dict, b: dict, regions, z0: float, z1: float, tol: float):
     perp = np.array([-direction[1], direction[0]], float)
     mid = np.array([(a["x"] + b["x"]) / 2.0, (a["y"] + b["y"]) / 2.0], float)
     groups = _cluster_walls(_wall_candidates(m, regions, direction, perp, mid, radius, tol), tol)
-    pos = [g for g in groups if g["sep"] >= 0.0 and _wall_ok(g, direction, mid, length, radius, z0, z1, tol)]
-    neg = [g for g in groups if g["sep"] < 0.0 and _wall_ok(g, direction, mid, length, radius, z0, z1, tol)]
+    pos = [g for g in groups if g["sep"] >= 0.0 and _wall_ok(
+        g, direction, mid, length, radius, z0, z1, tol, z_lo, z_hi)]
+    neg = [g for g in groups if g["sep"] < 0.0 and _wall_ok(
+        g, direction, mid, length, radius, z0, z1, tol, z_lo, z_hi)]
     if not pos or not neg:
         return None
     right = min(pos, key=lambda g: abs(g["sep"] - radius))
@@ -364,28 +402,11 @@ def _nearby_planes(m, regions, cap: dict, tol: float) -> set[int]:
     return found
 
 
-def find_obround_slots(m, regions, tol: float):
-    """``(slots, exempt_plane_ids, cap_cylinder_ids)``.
-
-    ``slots`` is a list of ``len, w, x, y, angle``. The id sets are empty
-    when nothing was claimed.
-    """
-    span = _plate_z(m, regions, tol)
-    if span is None:
-        return [], set(), set()
-    z0, z1 = span
-    caps = _caps(m, regions, tol, z0, z1)
-    if len(caps) < 2:
-        return [], set(), set()
-    pairs = []
-    for i in range(len(caps)):
-        for j in range(i + 1, len(caps)):
-            got = _pair(m, caps[i], caps[j], regions, z0, z1, tol)
-            if got is not None:
-                pairs.append(got)
-    pairs.sort(key=lambda p: (p["_residual"], p["y"], p["x"]))
-    used_caps = set()
-    used_walls = set()
+def _take_pairs(pairs) -> list[dict]:
+    """Greedy claim. A cap or a wall belongs to one slot."""
+    pairs = sorted(pairs, key=lambda p: (p["_residual"], p["y"], p["x"]))
+    used_caps: set[int] = set()
+    used_walls: set[int] = set()
     chosen = []
     for pair in pairs:
         cap_ids = {id(pair["_caps"][0]), id(pair["_caps"][1])}
@@ -395,6 +416,151 @@ def find_obround_slots(m, regions, tol: float):
         used_caps |= cap_ids
         used_walls |= wall_ids
         chosen.append(pair)
+    return chosen
+
+
+def _blind_span(a: dict, b: dict, z0: float, z1: float, tol: float):
+    """``(z_lo, z_hi, opening)`` when both ends open on the same face.
+
+    ``opening`` is 1 on the top face and -1 on the bottom face. None when
+    the two ends do not share a floor.
+    """
+    if a.get("from") is None or a.get("from") != b.get("from"):
+        return None
+    opening = int(a["from"])
+    slack = max(6.0 * tol, 0.8)
+    face = max(6.0 * tol, 0.55)
+    if opening > 0:
+        if abs(float(a["zlo"]) - float(b["zlo"])) > slack:
+            return None
+        inner = min(float(a["zlo"]), float(b["zlo"]))
+        if inner <= z0 + face:
+            return None
+        return inner, z1, opening
+    if abs(float(a["zhi"]) - float(b["zhi"])) > slack:
+        return None
+    inner = max(float(a["zhi"]), float(b["zhi"]))
+    if inner >= z1 - face:
+        return None
+    return z0, inner, opening
+
+
+def _in_stadium(x, y, mid, direction, length, radius, margin) -> bool:
+    dx = float(x) - float(mid[0])
+    dy = float(y) - float(mid[1])
+    u = dx * float(direction[0]) + dy * float(direction[1])
+    v = -dx * float(direction[1]) + dy * float(direction[0])
+    limit = float(radius) + float(margin)
+    half = 0.5 * float(length)
+    if abs(v) <= limit and abs(u) <= half:
+        return True
+    return math.hypot(u - half, v) <= limit or math.hypot(u + half, v) <= limit
+
+
+def _blind_floor(m, regions, mid, direction, length, radius, opening, inner_z, tol):
+    """The flat floor of a blind slot, or None.
+
+    A top opening has an upward floor. A bottom opening has a downward one.
+    The patch sits on the stadium, at the inner end of the walls.
+    """
+    want = 1.0 if opening > 0 else -1.0
+    zeps = max(6.0 * tol, 0.55)
+    stadium = float(length) * (2.0 * float(radius)) + math.pi * float(radius) ** 2
+    margin = max(4.0 * tol, 0.45)
+    found = []
+    for region in regions:
+        surf = region.surface
+        if not isinstance(surf, Plane) or region.area < max(6.0 * tol, 1.5):
+            continue
+        got = _unit_plane(surf)
+        if got is None:
+            continue
+        normal, level = got
+        if float(normal[2]) * want < math.cos(math.radians(12.0)):
+            continue
+        z = level / float(normal[2])
+        if abs(z - float(inner_z)) > zeps:
+            continue
+        if region.area > 2.4 * stadium:
+            continue
+        verts = m.vertices[np.unique(m.faces[region.faces])]
+        if len(verts) < 3:
+            continue
+        inside = sum(
+            1 for p in verts
+            if _in_stadium(p[0], p[1], mid, direction, length, radius, margin)
+        )
+        if inside < 0.75 * len(verts):
+            continue
+        found.append((region, z, float(region.area)))
+    if not found:
+        return None
+    area = sum(item[2] for item in found)
+    if area < 0.5 * stadium:
+        return None
+    z = sum(item[1] * item[2] for item in found) / area
+    return {"regions": [item[0] for item in found], "z": float(z)}
+
+
+def _blind_pairs(m, caps, regions, z0, z1, tol):
+    """Blind pairs. ``depth`` is measured from the face the slot opens on."""
+    gap = max(4.0 * tol, 0.2)
+    thick = z1 - z0
+    pairs = []
+    for i in range(len(caps)):
+        for j in range(i + 1, len(caps)):
+            span = _blind_span(caps[i], caps[j], z0, z1, tol)
+            if span is None:
+                continue
+            z_lo, z_hi, opening = span
+            got = _pair(m, caps[i], caps[j], regions, z0, z1, tol, z_lo=z_lo, z_hi=z_hi)
+            if got is None:
+                continue
+            ang = math.radians(float(got["angle"]))
+            direction = np.array([math.cos(ang), math.sin(ang)], float)
+            mid = np.array([got["x"], got["y"]], float)
+            inner = z_lo if opening > 0 else z_hi
+            floor = _blind_floor(
+                m, regions, mid, direction, float(got["len"]), float(got["w"]) / 2.0,
+                opening, inner, tol,
+            )
+            if floor is None:
+                continue
+            depth = (z1 - float(floor["z"])) if opening > 0 else (float(floor["z"]) - z0)
+            if not gap < depth < thick - gap:
+                continue
+            got["depth"] = float(depth)
+            got["from"] = opening
+            got["_floor"] = floor["regions"]
+            pairs.append(got)
+    return pairs
+
+
+def find_obround_slots(m, regions, tol: float):
+    """``(slots, exempt_plane_ids, cap_cylinder_ids)``.
+
+    ``slots`` is a list of ``len, w, x, y, angle``, plus ``depth`` and
+    ``from`` when the slot is blind. ``from`` is 1 on the top face and -1
+    on the bottom face. The id sets are empty when nothing was claimed.
+    """
+    span = _plate_z(m, regions, tol)
+    if span is None:
+        return [], set(), set()
+    z0, z1 = span
+    caps = _caps(m, regions, tol, z0, z1)
+    pairs = []
+    if len(caps) >= 2:
+        for i in range(len(caps)):
+            for j in range(i + 1, len(caps)):
+                got = _pair(m, caps[i], caps[j], regions, z0, z1, tol)
+                if got is not None:
+                    pairs.append(got)
+    chosen = _take_pairs(pairs)
+    used_walls = {id(r) for pair in chosen for r in pair["_walls"]}
+    blind_regions = [r for r in regions if id(r) not in used_walls]
+    blind_caps = _caps(m, regions, tol, z0, z1, full_span=False)
+    if len(blind_caps) >= 2:
+        chosen.extend(_take_pairs(_blind_pairs(m, blind_caps, blind_regions, z0, z1, tol)))
     if not chosen:
         return [], set(), set()
     exempt: set[int] = set()
@@ -406,41 +572,64 @@ def find_obround_slots(m, regions, tol: float):
             exempt |= cap["planes"]
             exempt |= _nearby_planes(m, regions, cap, tol)
         exempt |= {id(r) for r in pair["_walls"]}
-        slots.append({
+        for region in pair.get("_floor") or ():
+            exempt.add(id(region))
+        item = {
             "len": pair["len"],
             "w": pair["w"],
             "x": pair["x"],
             "y": pair["y"],
             "angle": pair["angle"],
-        })
+        }
+        if "depth" in pair:
+            item["depth"] = pair["depth"]
+            item["from"] = pair["from"]
+        slots.append(item)
     slots.sort(key=lambda s: (s["y"], s["x"], s["angle"], s["w"]))
     return slots, exempt, cyl_ids
 
 
-def cadquery_slot_cut(name: str) -> str:
+def _slot_cut_span(name: str, slot: dict | None):
+    """``(z_origin, height)`` expressions for one slot cutter.
+
+    A through slot starts 1 mm under the plate and runs ``base_t + 2``.
+    A blind slot is ``name_depth + 1`` long, so it stops on the floor and
+    sticks out 1 mm past the face it opens on.
+    """
+    if slot and "depth" in slot:
+        height = f"{name}_depth + 1"
+        if slot.get("from", 1) < 0:
+            return "base_z0 - 1", height
+        return f"top - {name}_depth", height
+    return "base_z0 - 1", "base_t + 2"
+
+
+def cadquery_slot_cut(name: str, slot: dict | None = None) -> str:
     """One obround cut. CadQuery's ``slot2D`` length is end to end.
 
     End to end is the centre distance plus the width, so ``name_len`` stays
     the distance between the end centres.
     """
+    z, height = _slot_cut_span(name, slot)
     return (
-        f"result = result.cut(cq.Workplane(\"XY\", origin=({name}_x, {name}_y, base_z0 - 1))"
-        f".slot2D({name}_len + {name}_w, {name}_w, {name}_angle).extrude(base_t + 2))"
+        f"result = result.cut(cq.Workplane(\"XY\", origin=({name}_x, {name}_y, {z}))"
+        f".slot2D({name}_len + {name}_w, {name}_w, {name}_angle).extrude({height}))"
     )
 
 
-def openscad_slot_cut(name: str) -> str:
+def openscad_slot_cut(name: str, slot: dict | None = None) -> str:
     """Hull of the two end cylinders. ``name_len`` is the centre distance."""
+    z, height = _slot_cut_span(name, slot)
     return (
         f"hull() {{\n"
         f"  translate([{name}_x - {name}_len / 2 * cos({name}_angle),\n"
         f"             {name}_y - {name}_len / 2 * sin({name}_angle),\n"
-        f"             base_z0 - 1])\n"
-        f"    cylinder(h=base_t + 2, d={name}_w);\n"
+        f"             {z}])\n"
+        f"    cylinder(h={height}, d={name}_w);\n"
         f"  translate([{name}_x + {name}_len / 2 * cos({name}_angle),\n"
         f"             {name}_y + {name}_len / 2 * sin({name}_angle),\n"
-        f"             base_z0 - 1])\n"
-        f"    cylinder(h=base_t + 2, d={name}_w);\n"
+        f"             {z}])\n"
+        f"    cylinder(h={height}, d={name}_w);\n"
         f"}}"
     )
 
@@ -473,8 +662,9 @@ def _slot(length, width, angle, x, y, z0, height):
 '''.strip("\n")
 
 
-def freecad_slot_cut(name: str) -> str:
+def freecad_slot_cut(name: str, slot: dict | None = None) -> str:
+    z, height = _slot_cut_span(name, slot)
     return (
         f"result = result.cut(_slot({name}_len, {name}_w, {name}_angle, "
-        f"{name}_x, {name}_y, base_z0 - 1, base_t + 2))"
+        f"{name}_x, {name}_y, {z}, {height}))"
     )
