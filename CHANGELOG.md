@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.42.0 - 2026-12-10
 
 - Parametric CadQuery, OpenSCAD, and FreeCAD export write a blind obround slot along Z on a box plate. The slot opens on the top face or the bottom face and stops on a flat floor. The names stay `slot_N_len`, `slot_N_w`, `slot_N_x`, `slot_N_y`, and `slot_N_angle`. `slot_N_depth` is the distance from the face the slot opens on to that floor. A through slot has no `slot_N_depth`. The cutter is `slot_N_depth + 1` long and sticks out 1 mm past the opening. `mesh2cad edit`, `mesh2cad params`, and the MCP tools `list_params` / `edit_params` list `slot_N_depth` as a depth. `slot_N_depth` at or below 0 is refused. A depth that reaches the plate thickness is refused. Nothing is written in those cases. Ends of different diameters stay refused. A rectangular pocket stays a cut.
 - The accuracy gate is unchanged: max deviation at most max(4·tol, 0.1), volume error at most 1%.
