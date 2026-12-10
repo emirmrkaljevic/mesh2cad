@@ -17,8 +17,9 @@ on one circle are ``hole_circle_N_*`` (``hole_circle_N_r`` is the pitch-circle
 radius). Holes that do not fit stay ``hole_N_*``. A straight obround slot along Z is
 ``slot_N_len``, ``slot_N_w``, and ``slot_N_angle``, cut as two cylinders
 and the bar between them. A blind slot adds ``slot_N_depth``. A quarter-torus fillet on a vertical boss
-or hole (``boss_N_fillet``, ``hole_N_rim_r``, ``hole_N_bot_rim_r``,
-``hole_N_floor_r``). Vertical corners of a Z extrusion that share one
+or hole (``boss_N_fillet``, ``boss_N_top_r`` on the free end of a straight
+cylinder boss, ``hole_N_rim_r``, ``hole_N_bot_rim_r``, ``hole_N_floor_r``).
+A free-end round on a cone frustum stays refused. Vertical corners of a Z extrusion that share one
 radius are ``makeFillet(outline_fillet_r, ...)`` on the edges parallel to Z.
 A drafted Z extrusion is a loft from the bottom outline to that outline
 offset inward by ``extrude_len * tan(extrude_draft)``. When that extrusion
@@ -322,7 +323,7 @@ def _circle_edges(shape, x, y, z, radius):
 
 
 def _needs_circle_edges(feats: dict) -> bool:
-    if any("fillet" in b for b in feats.get("bosses", ())):
+    if any("fillet" in b or "top_r" in b for b in feats.get("bosses", ())):
         return True
     return any("rim_r" in h or "rim_lo" in h or "floor_r" in h for h in feats.get("holes", ()))
 
@@ -408,6 +409,9 @@ def _render_box(feats: dict, tol: float, source: str | None) -> str:
             )
             if "fillet" in d:
                 body.append(_fc_fillet(f"{n}_x, {n}_y, top", f"{n}_d / 2", f"{n}_fillet"))
+            if "top_r" in d:
+                body.append(_fc_fillet(
+                    f"{n}_x, {n}_y, top + {n}_h", f"{n}_d / 2", f"{n}_top_r"))
     for prefix, kind in iter_box_patterns(feats):
         body.extend(python_pattern_cuts(prefix, kind, "freecad"))
     for i, d in enumerate(feats["holes"], 1):

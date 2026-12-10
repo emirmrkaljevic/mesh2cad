@@ -21,8 +21,10 @@ that do not fit stay ``hole_N_*``. A straight
 obround slot along Z is ``slot_N_len``, ``slot_N_w``, ``slot_N_x``,
 ``slot_N_y``, and ``slot_N_angle``. A blind slot adds ``slot_N_depth``.
 A quarter-torus fillet on a vertical boss
-or hole becomes ``boss_N_fillet``, ``hole_N_rim_r``, ``hole_N_bot_rim_r``, or
+or hole becomes ``boss_N_fillet``, ``boss_N_top_r`` (the round on the free end
+of a straight cylinder boss), ``hole_N_rim_r``, ``hole_N_bot_rim_r``, or
 ``hole_N_floor_r``, applied with ``Solid.fillet`` on that circular edge. A
+free-end round on a cone frustum stays refused. A
 straight extrusion of a 2D outline is a
 ``polyline`` extruded by ``extrude_len``. A drafted Z extrusion passes
 ``taper=extrude_draft`` when the outline is convex, and a ruled loft of the
@@ -83,7 +85,7 @@ def _circle_edges(shape, x, y, z, radius):
 
 
 def _needs_circle_edges(feats: dict) -> bool:
-    if any("fillet" in b for b in feats.get("bosses", ())):
+    if any("fillet" in b or "top_r" in b for b in feats.get("bosses", ())):
         return True
     return any("rim_r" in h or "rim_lo" in h or "floor_r" in h for h in feats.get("holes", ()))
 
@@ -472,6 +474,9 @@ def render(feats: dict, tol: float = 0.01, source: str | None = None) -> str:
                         f".circle({n}_d / 2).extrude({n}_h))")
             if "fillet" in d:
                 body.append(_cq_fillet(f"{n}_x, {n}_y, top", f"{n}_d / 2", f"{n}_fillet"))
+            if "top_r" in d:
+                body.append(_cq_fillet(
+                    f"{n}_x, {n}_y, top + {n}_h", f"{n}_d / 2", f"{n}_top_r"))
     for prefix, kind in iter_box_patterns(feats):
         body.extend(python_pattern_cuts(prefix, kind, "cadquery"))
     for i, d in enumerate(feats["holes"], 1):
