@@ -64,7 +64,7 @@ A slot at 30 degrees (center distance 18 mm, width 6 mm, centered) is written on
 
 FreeCAD writes the macro when the same CadQuery check passes. `freecadcmd` was not on PATH for this measurement, so the FreeCAD deviation is not reported. The macro text uses the same `slot_N_*` parameters.
 
-A rectangular through-opening stays `cutout_1` on the extrusion path. It is not renamed `slot_1`. A round hole stays `hole_1_d`. A blind stadium, open on the top and stopped halfway through, is refused with "combined extrusion deviates by 0.162 mm (limit 0.100), volume error 0.00%". Two ends of different diameter (Ø6 and Ø10, 16 mm apart) are refused with "combined extrusion deviates by 0.160 mm (limit 0.100), volume error 0.01%". They are not averaged into one `slot_1_w`.
+A rectangular through-opening stays `cutout_1` on the extrusion path. It is not renamed `slot_1`. A round hole stays `hole_1_d`. A blind stadium on the top or the bottom face is the same `slot_N_*` names plus `slot_N_depth`, measured from the face it opens on to the flat floor. A through slot has no `slot_N_depth`. The deviation is in [Limits](limits.md). Two ends of different diameter (Ø6 and Ø10, 16 mm apart) are refused with "combined extrusion deviates by 0.160 mm (limit 0.100), volume error 0.01%". They are not averaged into one `slot_1_w`.
 
 A part that is one straight extrusion of a 2D outline is the same kind of script. An L, a notched plate, or a block with a slanted face, extruded along X, Y, or Z, becomes `extrude_len` plus an `outline` list. plug-aligner (the printed part in the [real parts](real-parts.md) table, 7.3×17.7×5.5 mm) is a 5.5 mm extrusion along Z of an eight-point outline with a rectangular slot:
 

@@ -16,8 +16,9 @@ Three or more plain Z through-holes on one pitch are a ``for`` loop over
 ``hole_row_N_*`` (or ``base_hole_row_N_*`` / ``leg_hole_row_N_*``). An
 axis-aligned rectangle of them is ``hole_grid_N_*``. Equally spaced holes on
 one circle are ``hole_circle_N_*`` (``hole_circle_N_r`` is the pitch-circle
-radius). Holes that do not fit stay ``hole_N_*``. A straight obround through-slot along Z is the hull of
-two cylinders (``slot_N_len``, ``slot_N_w``, ``slot_N_angle``).
+radius). Holes that do not fit stay ``hole_N_*``. A straight obround slot along Z is the hull of
+two cylinders (``slot_N_len``, ``slot_N_w``, ``slot_N_angle``, and
+``slot_N_depth`` when the floor is blind).
 A quarter-torus fillet on a vertical boss or hole is a revolved
 square-minus-quarter-circle: ``boss_N_fillet`` added at the base of a boss,
 ``hole_N_rim_r`` and ``hole_N_bot_rim_r`` cut from a hole rim, and
@@ -174,6 +175,9 @@ def _customizer_range(name: str, value: float, by_name: dict[str, float]) -> str
     slot_len = _indexed(name, "slot_", "_len")
     if slot_len and "base_x" in by_name and "base_y" in by_name:
         return _slider(0.2, max(by_name["base_x"], by_name["base_y"]), 0.1, value)
+    slot_depth = _indexed(name, "slot_", "_depth")
+    if slot_depth and "base_t" in by_name:
+        return _slider(0.2, by_name["base_t"], 0.1, value)
     hole_d = _indexed(name, "hole_", "_d")
     if hole_d:
         return _slider(0.2, _face_limit(by_name, _feature_axis(by_name, "hole", hole_d)), 0.1, value)
@@ -288,6 +292,8 @@ def _param_lines(params: list[tuple[str, float, str]]) -> list[str]:
 
 def _needs_top(feats: dict) -> bool:
     if feats["pads"] or any(b.get("axis", "Z") == "Z" for b in feats["bosses"]):
+        return True
+    if any("depth" in s and s.get("from", 1) > 0 for s in feats.get("slots") or ()):
         return True
     return any(h.get("axis", "Z") == "Z" and (
         "depth" in h or "csk_d" in h or "rim_r" in h or "floor_r" in h
@@ -470,8 +476,8 @@ def _cuts(feats: dict) -> list[str]:
                 f"          circle(r={n}_bot_rim_r);\n"
                 f"      }}"
             )
-    for i, _slot in enumerate(feats.get("slots") or (), 1):
-        cuts.append(openscad_slot_cut(f"slot_{i}"))
+    for i, slot in enumerate(feats.get("slots") or (), 1):
+        cuts.append(openscad_slot_cut(f"slot_{i}", slot))
     return cuts
 
 

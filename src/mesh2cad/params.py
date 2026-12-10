@@ -1306,7 +1306,20 @@ def _slot_ends(prefix: str, scalars: dict[str, float]):
 
 
 def _check_slots(scalars, solids, mode: str) -> None:
-    """Both round ends have to sit in the wall, same as a hole of that width."""
+    """Both round ends have to sit in the wall, same as a hole of that width.
+
+    A blind depth has to stay positive, which ``_check_scalar`` already
+    requires, and short of the plate thickness. Reaching ``base_t`` opens
+    the far face, so that edit is a through cut and is refused.
+    """
+    thick = scalars.get("base_t")
+    if thick is not None:
+        for name, value in scalars.items():
+            if re.fullmatch(r"slot_\d+_depth", name) and float(value) >= float(thick) - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} breaks through the plate "
+                    f"(base_t is {format_number(thick)} mm)"
+                )
     for name in scalars:
         matched = _SLOT_LEN.fullmatch(name)
         if not matched:

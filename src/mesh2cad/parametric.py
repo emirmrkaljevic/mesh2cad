@@ -28,10 +28,11 @@ Supported parts:
   pitch-circle radius, ``hole_circle_1_cx``, ``hole_circle_1_cy``, and
   ``hole_circle_1_angle``). The same grouping is applied to ``base_hole_*``
   and ``leg_hole_*``. Two holes, and any hole that is blind, countersunk,
-  counterbored, or not along Z, stay individual parameters. A straight obround through-slot
+  counterbored, or not along Z, stay individual parameters. A straight obround slot
   along Z is ``slot_N_len`` (centre to centre), ``slot_N_w`` (width, the end
   diameter), ``slot_N_x``, ``slot_N_y``, and ``slot_N_angle`` (0 along +X,
-  90 along +Y);
+  90 along +Y). A blind slot adds ``slot_N_depth``, measured from the face it
+  opens on to the flat floor. A through slot has no depth;
 * a straight extrusion of a 2D outline along X, Y, or Z, including a polygonal
   through-opening in that outline and round through-holes. On a Z extrusion,
   vertical corners that share one radius are ``outline_fillet_r`` and the
@@ -1124,6 +1125,10 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
 
     up = []
     for r in planes:
+        # A blind-slot floor is a horizontal face inside the plate. The walls
+        # of an angled slot are not axis-aligned. Both are claimed above.
+        if id(r) in slot_planes:
+            continue
         nz = r.surface.normal @ Z
         z = _plane_pos(r.surface)[2] if abs(nz) > 0.99 else 0.0
         # a counterbore floor faces into the hole; it is on a stack, not an overhang
@@ -1351,7 +1356,8 @@ def _feature_volume(feats: dict) -> float:
             v += quarter_ring_volume(radius, float(hole["floor_r"]), False)
     for slot in feats.get("slots") or ():
         radius = float(slot["w"]) / 2.0
-        v -= (float(slot["len"]) * float(slot["w"]) + math.pi * radius * radius) * float(b["t"])
+        height = float(slot["depth"]) if "depth" in slot else float(b["t"])
+        v -= (float(slot["len"]) * float(slot["w"]) + math.pi * radius * radius) * height
     return v
 
 
@@ -2141,6 +2147,9 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
         # Same tolerance as a length. Half a degree would slide the round ends.
         P.append((f"{n}_angle", _nice(float(slot["angle"]), tol),
                   "direction of the slot axis, degrees"))
+        if "depth" in slot:
+            face = "top face" if slot.get("from", 1) > 0 else "bottom face"
+            p(f"{n}_depth", slot["depth"], f"blind depth from the {face}")
     return P
 
 
