@@ -589,6 +589,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_holes(scalars, notes, solids, mode)
         _check_outline_bosses(scalars, solids, mode)
         _check_combined_bosses(script, scalars, solids, mode)
+        _check_combined_side_bosses(script, scalars, solids, mode)
         _check_patterns(scalars, solids, mode)
         _check_slots(scalars, solids, mode)
         _check_overlaps(scalars)
@@ -1089,6 +1090,148 @@ def _check_combined_bosses(script: Script, scalars, solids, mode: str) -> None:
         raise GeometryError(
             f"{name}={format_number(float(value))} does not fit: "
             f"the boss circle leaves the face it sits on"
+        )
+
+
+def _script_outline(script: Script, scalars, outline_name: str):
+    """The extrusion whose point list is ``outline_name``, or None."""
+    if not outline_name.startswith("outline_"):
+        return None
+    suffix = outline_name[len("outline_"):]
+    outline = script.get(outline_name)
+    length = scalars.get(f"extrude_{suffix}_len")
+    if outline is None or length is None or not _is_points(outline.value):
+        return None
+    axis = suffix[0].upper()
+    if axis not in "XYZ":
+        return None
+    return _Extrusion(
+        axis, float(scalars.get(f"extrude_{suffix}_0", 0.0)), float(length), outline.value,
+        _FACE[axis],
+    )
+
+
+def _side_exposed(solids, mode: str, direction: int, wall: float, along: float,
+                  z: float, radius: float) -> bool:
+    """The circle sits on the boolean's exposed wall, with material only inward.
+
+    The centre may be empty on both sides: that is a coaxial hole. Every rim
+    sample has to be material just inside the wall and empty just outside it.
+    """
+    sign = 1.0 if int(direction) > 0 else -1.0
+    axis = 0 if abs(int(direction)) == 1 else 1
+    slack = 0.05
+    rad = max(float(radius) - slack, 0.0)
+    samples = [(float(along), float(z))]
+    for k in range(16):
+        ang = 2.0 * math.pi * k / 16.0
+        samples.append((float(along) + rad * math.cos(ang), float(z) + rad * math.sin(ang)))
+
+    def point_at(a, zz, t):
+        if axis == 0:
+            return float(t), float(a), float(zz)
+        return float(a), float(t), float(zz)
+
+    def inside(a, zz, t) -> bool:
+        x, y, pz = point_at(a, zz, t)
+        flags = [_point_in_extrusion(solid, x, y, pz, slack) for solid in solids]
+        if mode == "intersect":
+            return all(flags)
+        return any(flags)
+
+    delta = 0.2
+    for index, (a, zz) in enumerate(samples):
+        inward = inside(a, zz, float(wall) - sign * delta)
+        outward = inside(a, zz, float(wall) + sign * delta)
+        if index == 0 and not inward and not outward:
+            continue
+        if not (inward and not outward):
+            return False
+    return True
+
+
+def _check_combined_side_bosses(script: Script, scalars, solids, mode: str) -> None:
+    """A side boss on a combined extrusion has to stay on its exposed wall.
+
+    The wall is the edge ``_side_wall`` reads from the host outline. The
+    circle also has to be material just inside the boolean and empty just
+    outside it, so an intersection that clips the wall, or a union that
+    buries it, is refused.
+    """
+    if mode not in ("union", "intersect"):
+        return
+    from .extrude import side_wall_match
+
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"boss_(\d+)_dir", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        code = _side_dir_code(value)
+        if code is None:
+            continue
+        hole_name = f"boss_{idx}_hole_d"
+        if hole_name in scalars and f"boss_{idx}_d" in scalars:
+            hole_d = float(scalars[hole_name])
+            limit = float(scalars[f"boss_{idx}_d"])
+            limit_name = f"boss_{idx}_d"
+            if hole_d >= limit - 1e-9:
+                raise GeometryError(
+                    f"{hole_name}={format_number(hole_d)} must be smaller than "
+                    f"{limit_name} ({format_number(limit)})"
+                )
+        along_name = f"boss_{idx}_y" if abs(code) == 1 else f"boss_{idx}_x"
+        other_name = f"boss_{idx}_x" if abs(code) == 1 else f"boss_{idx}_y"
+        if along_name not in scalars:
+            axis = "X" if abs(code) == 1 else "Y"
+            use = "-1 or 1" if abs(code) == 2 else "-2 or 2"
+            raise GeometryError(
+                f"{name}={format_number(value)} points along {axis}, but this boss is placed "
+                f"with {other_name}. Use {use}."
+            )
+        if f"boss_{idx}_z" not in scalars or f"boss_{idx}_d" not in scalars:
+            continue
+        found = re.search(rf"_side_wall\(\s*(\w+)\s*,\s*boss_{idx}_dir", script.model)
+        if not found:
+            continue
+        host = _script_outline(script, scalars, found.group(1))
+        if host is None or host.axis != "Z":
+            continue
+        along = float(scalars[along_name])
+        radius = float(scalars[f"boss_{idx}_d"]) / 2.0
+        z = float(scalars[f"boss_{idx}_z"])
+        edge, reason = side_wall_match(
+            host.outline, code, along, radius, z, host.origin, host.length, 0.0, slack=0.05,
+        )
+        if reason is None and edge is not None:
+            if _side_exposed(solids, mode, code, float(edge["coord"]), along, z, radius):
+                continue
+            raise GeometryError(
+                f"boss_{idx}_d={format_number(radius * 2.0)} does not fit: "
+                f"the boss circle leaves the side wall"
+            )
+        if reason == "z":
+            raise GeometryError(
+                f"boss_{idx}_z={format_number(z)} does not fit: the boss circle leaves the side wall"
+            )
+        if reason == "none":
+            raise GeometryError(
+                f"{name}={format_number(value)} does not fit: no flat wall of the outline faces that way"
+            )
+        if reason == "many":
+            raise GeometryError(
+                f"{along_name}={format_number(along)} does not fit: the boss sits on more than one wall"
+            )
+        _center, center_reason = side_wall_match(
+            host.outline, code, along, 0.0, z, host.origin, host.length, 0.0, slack=0.05,
+        )
+        if center_reason is None:
+            raise GeometryError(
+                f"boss_{idx}_d={format_number(radius * 2.0)} does not fit: "
+                f"the boss circle leaves the side wall"
+            )
+        raise GeometryError(
+            f"{along_name}={format_number(along)} does not fit: the boss circle leaves the side wall"
         )
 
 

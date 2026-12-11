@@ -39,6 +39,7 @@ jobs:
               tests/test_top_hole_in_boss.py
               tests/test_drill_point.py
               tests/test_combined_bosses.py
+              tests/test_combined_side_bosses.py
               tests/test_side_outline_bosses.py
               tests/test_bottom_bosses.py
               tests/test_tapered_bosses.py

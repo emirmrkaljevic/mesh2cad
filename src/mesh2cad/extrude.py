@@ -1657,14 +1657,16 @@ def profile_has_side_through_hole(feats: dict) -> bool:
     )
 
 
-def side_boss_solid(name: str, boss: dict, lang: str) -> str | list[str]:
+def side_boss_solid(name: str, boss: dict, lang: str, outline: str = "outline") -> str | list[str]:
     """Code that fuses one side boss. OpenSCAD returns one solid string.
 
     A frustum uses ``boss_N_d`` at the wall and ``boss_N_top_d`` at the free
     end. The solid grows outward along ``boss_N_dir``, the same as a cylinder.
+    ``outline`` is the point list whose edge is the wall. A single extrusion
+    uses ``outline``. A combined extrusion names the host, such as ``outline_z1``.
     """
     along = "y" if boss["axis"] == "X" else "x"
-    wall = f"_side_wall(outline, {name}_dir, {name}_{along}, {name}_d / 2)"
+    wall = f"_side_wall({outline}, {name}_dir, {name}_{along}, {name}_d / 2)"
     tapered = "top_d" in boss
     if lang == "openscad":
         if boss["axis"] == "X":
@@ -1708,25 +1710,27 @@ def side_boss_solid(name: str, boss: dict, lang: str) -> str | list[str]:
     ]
 
 
-def side_boss_hole_cut(name: str, boss: dict, lang: str) -> str | list[str] | None:
+def side_boss_hole_cut(name: str, boss: dict, lang: str,
+                        outline: str = "outline") -> str | list[str] | None:
     """Cutter for a hole coaxial with a side boss.
 
     The cylinder runs along +axis. A blind hole starts at the end face and
     is ``boss_N_hole_depth`` long, plus 1 mm past that face. A through hole
     runs from that face through the far side of the wall, 1 mm past each end.
     OpenSCAD returns one solid string. None when the boss is solid.
+    ``outline`` is the same point list :func:`side_boss_solid` stands the boss on.
     """
     if "hole_d" not in boss:
         return None
     along = "y" if boss["axis"] == "X" else "x"
-    wall = f"_side_wall(outline, {name}_dir, {name}_{along}, {name}_d / 2)"
+    wall = f"_side_wall({outline}, {name}_dir, {name}_{along}, {name}_d / 2)"
     if lang == "openscad":
         free = f"({wall} + ({name}_dir > 0 ? 1 : -1) * {name}_h)"
         if "hole_depth" in boss:
             start = f"({free} - ({name}_dir > 0 ? {name}_hole_depth : 1))"
             length = f"({name}_hole_depth + 1)"
         else:
-            far = f"_side_far(outline, {name}_dir, {name}_{along})"
+            far = f"_side_far({outline}, {name}_dir, {name}_{along})"
             start = f"(({name}_dir > 0 ? {far} : {free}) - 1)"
             length = f"(abs({free} - ({far})) + 2)"
         if boss["axis"] == "X":
@@ -1743,7 +1747,7 @@ def side_boss_hole_cut(name: str, boss: dict, lang: str) -> str | list[str] | No
         start = f"({free} - ({name}_hole_depth if {name}_dir > 0 else 1))"
         length = f"({name}_hole_depth + 1)"
     else:
-        far = f"_side_far(outline, {name}_dir, {name}_{along})"
+        far = f"_side_far({outline}, {name}_dir, {name}_{along})"
         start = f"(({far} if {name}_dir > 0 else {free}) - 1)"
         length = f"(abs({free} - ({far})) + 2)"
     if boss["axis"] == "X":

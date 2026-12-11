@@ -798,6 +798,13 @@ def _render_csg(feats: dict, tol: float, source: str | None) -> str:
         body.append(f"result = {vars_[0]}")
     bosses = feats.get("bosses") or []
     for i, boss in enumerate(bosses, 1):
+        if boss.get("axis", "Z") != "Z":
+            outline = names[int(boss["host"])]["outline"]
+            body.extend(side_boss_solid(f"boss_{i}", boss, "freecad", outline))
+            cut = side_boss_hole_cut(f"boss_{i}", boss, "freecad", outline)
+            if cut:
+                body.extend(cut)
+            continue
         z, height = _boss_cylinder_expr(names, boss, i, "freecad")
         body.append(
             f"result = result.fuse(Part.makeCylinder(boss_{i}_d / 2, {height}, "
@@ -822,6 +829,10 @@ def _render_csg(feats: dict, tol: float, source: str | None) -> str:
     for i, _clip in enumerate(csg["clips"], 1):
         body.append(f"result = result.cut(_clip(clip_{i}_x, clip_{i}_y, clip_{i}_z, clip_{i}_d))")
     helpers = [_EXTRUDE_FN]
+    if profile_has_side_boss(feats):
+        helpers.append(SIDE_WALL_PY)
+    if profile_has_side_through_hole(feats):
+        helpers.append(SIDE_FAR_PY)
     if csg["clips"] or any(p.get("clips") for p in positives):
         helpers.append(_CLIP_FN)
     if any(p.get("chamfer_at") and p.get("axis") == "Z" for p in positives):
