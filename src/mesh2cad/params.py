@@ -793,8 +793,9 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
     ``hole_N_depth`` is the cylindrical part. A drill point adds
     ``(hole_N_d / 2) / tan(hole_N_tip_angle / 2)`` past that floor. The sum
     has to stay short of the far face. A flat floor has no extra length.
-    A hole measured from a boss free end, and a hole that opens on the plate
-    bottom and stops inside a top boss, both end at ``boss_N_h + extrude_len``.
+    A hole measured from a boss free end, a hole that opens on the plate
+    bottom and stops inside a top boss, and a hole that opens on the plate
+    top and stops inside a bottom boss, all end at ``boss_N_h + extrude_len``.
     """
     notes = script.notes()
     for name, value in scalars.items():
@@ -805,7 +806,7 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
         note = notes.get(name, "")
         found = re.search(r"free end of boss_(\d+)", note)
         if found is None:
-            # A bottom-opening hole whose floor sits inside a top boss.
+            # A plate-face hole whose floor sits inside the boss on the other side.
             found = re.search(r"inside boss_(\d+)", note)
         length = scalars.get("extrude_len")
         if found:

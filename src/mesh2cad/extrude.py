@@ -32,11 +32,17 @@ the plate bottom and stops inside a top boss, straight or a frustum: the
 circle lies inside that boss, and ``hole_N_depth`` is measured from the
 bottom face to the flat floor. The floor sits above the plate top and short
 of the free end. The cutter starts 1 mm past the bottom face, the same
-placement as any other bottom-opening blind hole. A drill point on that
-floor, or on a blind hole that opens on the top or bottom face of the
-extrusion, adds ``hole_N_tip_angle`` (the included angle, degrees).
-``hole_N_depth`` stays the cylindrical part. A cone on the inner end that
-does not close to a point stays refused.
+placement as any other bottom-opening blind hole. The same names cover a
+flat blind hole that opens on the plate top and stops inside a bottom boss
+(``boss_N_side`` -1), straight or a frustum. ``hole_N_depth`` is measured
+from the top face down to the flat floor. The floor sits below the plate
+bottom and short of the free end. The cutter starts at the mouth minus
+``hole_N_depth`` and is ``hole_N_depth + 1`` long, so it sticks out 1 mm
+past the top face, the same placement as any other top-opening blind hole.
+A drill point on either floor, or on a blind hole that opens on the top or
+bottom face of the extrusion, adds ``hole_N_tip_angle`` (the included angle,
+degrees). ``hole_N_depth`` stays the cylindrical part. A cone on the inner
+end that does not close to a point stays refused.
 When every
 vertical corner of a Z extrusion, convex and concave, shares one radius, that
 radius is ``outline_fillet_r`` and ``outline`` stays the sharp polygon the
@@ -2494,6 +2500,21 @@ def _from_plate_bottom(za, zb, origin, top, free, gap):
     return None
 
 
+def _from_plate_top(za, zb, origin, top, free, gap):
+    """``"through"``, ``"blind"``, or None for a span that opens on the plate top.
+
+    A blind span's floor sits below the plate bottom and short of the bottom
+    boss free end. A span that reaches that free end is the through-hole.
+    """
+    if abs(float(zb) - float(top)) > gap or float(za) >= float(origin) - gap:
+        return None
+    if abs(float(za) - float(free)) <= gap:
+        return "through"
+    if float(za) > float(free) + gap:
+        return "blind"
+    return None
+
+
 def _bottom_mouth_spans(za, zb, mesh, regs, seg, planes, axis, tol, gap):
     """``(za, zb)`` candidates, the remeasured floor first, then the snapped span.
 
@@ -2506,6 +2527,22 @@ def _bottom_mouth_spans(za, zb, mesh, regs, seg, planes, axis, tol, gap):
         mza, mzb = measured
         floor_gap = max(2.0 * float(tol), 0.08)
         spans.append((_snap(mza, planes, gap), _snap(mzb, planes, floor_gap)))
+    spans.append((float(za), float(zb)))
+    return spans
+
+
+def _top_mouth_spans(za, zb, mesh, regs, seg, planes, axis, tol, gap):
+    """``(za, zb)`` candidates. The high end is the mouth, the low end the floor.
+
+    The mouth takes the loose snap. The floor takes the tight one, the same
+    rule as a blind hole that opens on the free end of a top boss.
+    """
+    spans = []
+    measured = _remeasure_cylinder(mesh, regs, seg, axis, tol)
+    if measured is not None:
+        mza, mzb = measured
+        floor_gap = max(2.0 * float(tol), 0.08)
+        spans.append((_snap(mza, planes, floor_gap), _snap(mzb, planes, gap)))
     spans.append((float(za), float(zb)))
     return spans
 
@@ -2537,8 +2574,11 @@ def _hole_in_z_boss(segs, point, bosses, origin, length, gap, mesh=None, regs=()
     ``depth`` stays the cylindrical part. A flat blind hole that opens on the
     plate bottom and stops inside a top boss is the same kind, with
     ``stops_in`` instead of ``boss`` and ``from`` -1: ``depth`` is measured
-    from the bottom face, and the floor sits above the plate top. A drill
-    point on that floor uses ``tip_angle`` the same way. A cone on the inner
+    from the bottom face, and the floor sits above the plate top. A flat
+    blind hole that opens on the plate top and stops inside a bottom boss is
+    the same kind, with ``stops_in`` and ``from`` 1: ``depth`` is measured
+    from the top face, and the floor sits below the plate bottom. A drill
+    point on either floor uses ``tip_angle`` the same way. A cone on the inner
     end that does not close to a point stays refused.
     """
     if not bosses or not segs:
@@ -2555,9 +2595,9 @@ def _hole_in_z_boss(segs, point, bosses, origin, length, gap, mesh=None, regs=()
             ) and abs(pointed["mouth"] - free) <= gap
             top = float(origin + length)
             if not on_free:
+                tip = float(pointed["tip_z"])
                 # Drilled up from the plate bottom, with the point still inside the boss.
                 floor = float(pointed["mouth"]) + float(pointed["depth"])
-                tip = float(pointed["tip_z"])
                 from_bottom = (
                     opens_high and pointed["from"] < 0
                     and abs(float(pointed["mouth"]) - float(origin)) <= gap
@@ -2572,6 +2612,24 @@ def _hole_in_z_boss(segs, point, bosses, origin, length, gap, mesh=None, regs=()
                         "tip_angle": float(pointed["tip_angle"]),
                     }
                 if from_bottom and (floor >= free - gap or tip >= free - gap):
+                    raise Unsupported(
+                        "a drill point on a blind hole breaks through the far face")
+                # Drilled down from the plate top, with the point still inside the boss.
+                floor = float(pointed["mouth"]) - float(pointed["depth"])
+                from_top = (
+                    not opens_high and pointed["from"] > 0
+                    and abs(float(pointed["mouth"]) - top) <= gap
+                )
+                if from_top and floor < float(origin) - gap and floor > free + gap and tip > free + gap:
+                    return {
+                        "kind": "blind",
+                        "stops_in": host + 1,
+                        "depth": float(pointed["depth"]),
+                        "from": 1,
+                        "d": float(pointed["d"]),
+                        "tip_angle": float(pointed["tip_angle"]),
+                    }
+                if from_top and (floor <= free + gap or tip <= free + gap):
                     raise Unsupported(
                         "a drill point on a blind hole breaks through the far face")
                 raise Unsupported("a hole that stops inside a boss is not supported yet")
@@ -2663,6 +2721,27 @@ def _hole_in_z_boss(segs, point, bosses, origin, length, gap, mesh=None, regs=()
             "from": 1 if opens_high else -1,
             "d": 2.0 * radius,
         }
+    # Bottom boss: the wall runs down from the plate top into the foot.
+    # Reaching the free end is a through-hole. Stopping short of it, below
+    # the plate bottom, is a blind hole measured from the top face.
+    if not opens_high:
+        spans = _top_mouth_spans(za, zb, mesh, regs, seg, planes, axis, tol, gap)
+        labelled = [
+            (_from_plate_top(mza, mzb, origin, top, free, gap), mza)
+            for mza, mzb in spans
+        ]
+        if any(label == "through" for label, _mza in labelled):
+            return {"kind": "through", "boss": host + 1}
+        for label, mza in labelled:
+            if label != "blind":
+                continue
+            return {
+                "kind": "blind",
+                "stops_in": host + 1,
+                "depth": float(top - mza),
+                "from": 1,
+                "d": 2.0 * radius,
+            }
     if not opens_high and (za < float(origin) - gap or zb > top + gap):
         raise Unsupported("a hole that stops inside a boss is not supported yet")
     return None
@@ -2962,11 +3041,14 @@ def _cylinder_features(m, regions, tol, axis, origin, length, outline, cutouts, 
     flat blind hole that opens on the plate bottom and stops inside a top
     boss uses those same names. ``hole_N_depth`` is measured from the bottom
     face, and the floor sits above the plate top, short of the free end. A
-    drill point, a cone that closes to a point, is ``hole_N_tip_angle``.
-    ``hole_N_depth`` stays the cylindrical part. The same point on that
-    bottom-opening hole, or on a blind hole that opens on the top or bottom
-    face of the extrusion and is not inside a boss, uses those names too. A
-    cone on the inner end that does not close to a point is refused.
+    flat blind hole that opens on the plate top and stops inside a bottom
+    boss uses those same names. ``hole_N_depth`` is measured from the top
+    face, and the floor sits below the plate bottom, short of the free end.
+    A drill point, a cone that closes to a point, is ``hole_N_tip_angle``.
+    ``hole_N_depth`` stays the cylindrical part. The same point on either of
+    those holes, or on a blind hole that opens on the top or bottom face of
+    the extrusion and is not inside a boss, uses those names too. A cone on
+    the inner end that does not close to a point is refused.
     A round hole coaxial with a side boss, opening on the end face, is
     ``boss_N_hole_d``. ``boss_N_hole_depth`` is the blind depth from that
     face. A through hole has no depth: it leaves through the far side of the
@@ -3221,7 +3303,10 @@ def profile_hole_cutter(hole: dict, name: str, lang: str) -> tuple[str, str]:
     A blind hole that is not cut from a boss free end opens on a plate face.
     ``from`` -1 is the bottom face: the cutter starts 1 mm past ``extrude_0``
     and is ``hole_N_depth + 1`` long, the same placement as a drill point
-    that opens there. The floor may sit inside a top boss.
+    that opens there. The floor may sit inside a top boss. ``from`` 1 is the
+    top face: the cutter starts at the mouth minus ``hole_N_depth`` and is
+    ``hole_N_depth + 1`` long, so it sticks out 1 mm past that face. The
+    floor may sit inside a bottom boss.
     """
     if hole.get("blind_boss"):
         return profile_blind_cutter(hole, name, lang)
@@ -3422,13 +3507,15 @@ def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
             P.append((f"{n}_depth", _nice(d["depth"], tol),
                       f"blind depth from the free end of boss_{int(d['blind_boss'])}"))
         elif "depth" in d and d.get("stops_in") and "tip_angle" not in d:
+            face = "top face" if d.get("from", 1) > 0 else "bottom face"
             P.append((f"{n}_depth", _nice(d["depth"], tol),
-                      f"blind depth from the bottom face, inside boss_{int(d['stops_in'])}"))
+                      f"blind depth from the {face}, inside boss_{int(d['stops_in'])}"))
         elif "depth" in d and "tip_angle" in d:
             if d.get("blind_boss"):
                 where = f"the free end of boss_{int(d['blind_boss'])}"
             elif d.get("stops_in"):
-                where = f"the bottom face, inside boss_{int(d['stops_in'])}"
+                face = "top face" if d.get("from", 1) > 0 else "bottom face"
+                where = f"the {face}, inside boss_{int(d['stops_in'])}"
             elif d.get("from", 1) > 0:
                 where = "the top face"
             else:
