@@ -2046,6 +2046,22 @@ def recognize(m: trimesh.Trimesh, regions, tol: float) -> dict:
     # reason to report. "Not a rectangular box" is not: the extrusion or the
     # CSG may still explain the part, and its message names the real obstacle.
     hard_box = box_err is not None and not any(s in str(box_err) for s in _BOX_SUPERSEDED)
+    _side_box = (
+        "side feature axis is outside the base",
+        "side boss is not a plain cylinder",
+        "side boss does not start on a side face of the base",
+        "side hole does not open on a face of the base",
+        "side hole is not a plain cylinder",
+        "side hole is not a plain or counterbored cylinder",
+    )
+    if hard_box and box_err is not None and any(text in str(box_err) for text in _side_box):
+        # A side boss on a combined solid is not a box feature. The extrusion
+        # or the boolean names it. A box with no outward cylinder along X or Y
+        # keeps the message above.
+        from .extrude import _outward_groups
+        cylinders = [r for r in regions if isinstance(r.surface, Cylinder)]
+        if any(_outward_groups(m, cylinders, tol, axis) for axis in (0, 1)):
+            hard_box = False
     if hard_box:
         raise box_err
     try:
