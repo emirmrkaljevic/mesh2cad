@@ -37,7 +37,10 @@ bottom onto the rounded top. A convex corner at the top has radius
 has ``outline_fillet_r + extrude_len * tan(extrude_draft)``. A straight round boss on the top
 face of a Z extrusion is fused after that (``boss_N_d``, ``boss_N_h``,
 ``boss_N_x``, ``boss_N_y``). The same boss on the bottom face points along
--Z and adds ``boss_N_side`` (-1; 1 moves it to the top face). A round boss on a flat side wall adds ``boss_N_z``, the in-wall coordinate,
+-Z and adds ``boss_N_side`` (-1; 1 moves it to the top face). A flat blind
+hole from the plate top that stops inside that bottom boss keeps
+``hole_N_d`` and ``hole_N_depth``, measured from the top face to the floor.
+A round boss on a flat side wall adds ``boss_N_z``, the in-wall coordinate,
 and ``boss_N_dir``. A cone frustum there adds ``boss_N_top_d``, the free-end
 diameter. A round hole coaxial with that boss is ``boss_N_hole_d``,
 and ``boss_N_hole_depth`` when the hole is blind from the end face. A cone frustum

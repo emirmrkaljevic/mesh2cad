@@ -322,6 +322,53 @@ def test_drill_point_from_the_plate_bottom_into_a_top_boss():
     assert _params(macro)["hole_1_tip_angle"] == params["hole_1_tip_angle"]
 
 
+def test_drill_point_from_the_plate_top_into_a_bottom_boss(tmp_path):
+    """The cylinder enters the foot. The point stays short of the free end.
+
+    ``hole_1_depth`` is the cylinder, measured from the plate top. The cutter
+    is the same one a top-opening blind hole uses.
+    """
+    foot = cq.Solid.makeCylinder(6.0, 8.0, cq.Vector(10.0, 9.0, -8.0), cq.Vector(0, 0, 1))
+    wall, point = _tip_down(8.0, 6.0)
+    solid = (_plate(6).union(cq.Workplane().add(foot))
+             .cut(cq.Workplane().add(wall)).cut(cq.Workplane().add(point)))
+    ref = to_mesh(solid)
+    res = convert_mesh(ref, tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= 0.1
+    assert q["volume_error_pct"] <= 1.0
+    params = _params(code)
+    assert params["hole_1_depth"] == pytest.approx(8.0, abs=0.05)
+    assert params["hole_1_tip_angle"] == pytest.approx(ANGLE, abs=0.5)
+    assert params["boss_1_h"] == pytest.approx(8.0, abs=0.05)
+    assert params["boss_1_side"] == -1.0
+    assert "cylindrical depth from the top face, inside boss_1" in code
+    assert "((extrude_0 + extrude_len) - hole_1_depth)" in code
+    assert "(hole_1_depth + 1)" in code
+    assert "hole_1_tip_h" in code
+    macro, _qm = to_freecad(res.mesh, res.regions, res.tol, verify=False)
+    assert "Part.makeCone(" in macro
+    assert _params(macro)["hole_1_tip_angle"] == params["hole_1_tip_angle"]
+    assert "((extrude_0 + extrude_len) - hole_1_depth)" in macro
+    scad, _qs = to_openscad(res.mesh, res.regions, res.tol, verify=False)
+    assert _params(scad)["hole_1_depth"] == params["hole_1_depth"]
+    assert _params(scad)["hole_1_tip_angle"] == params["hole_1_tip_angle"]
+    assert "cylinder(h=(hole_1_depth + 1), d=hole_1_d);" in scad
+    assert "cylinder(h=hole_1_tip_h, r1=0, r2=hole_1_d / 2);" in scad
+    script = tmp_path / "plate.py"
+    script.write_text(code, encoding="utf-8")
+    before = abs(run_script(code).volume)
+    edit_script(str(script), {"hole_1_depth": 10}, output_path=str(tmp_path / "out.step"), in_place=True)
+    text = script.read_text(encoding="utf-8")
+    assert before - abs(run_script(text).volume) == pytest.approx(math.pi * RADIUS ** 2 * 2.0, rel=0.02)
+    raw = script.read_bytes()
+    with pytest.raises(GeometryError, match="breaks through the plate"):
+        edit_script(str(script), {"hole_1_depth": 13}, output_path=str(tmp_path / "no.step"))
+    refused = edit_params(str(script), {"hole_1_depth": 13}, output_path=str(tmp_path / "no.step"))
+    assert "boss_1_h + extrude_len is 14.0 mm" in refused["error"]
+    assert script.read_bytes() == raw
+
+
 def test_exporters_share_the_tip_angle():
     _ref, res, expect = _fit("top", 0.0, 0)
     cq, _ = to_cadquery(res.mesh, res.regions, res.tol, verify=False)
