@@ -35,6 +35,7 @@ jobs:
               tests/test_bracket_holes.py
               tests/test_outline_bosses.py
               tests/test_boss_blind_holes.py
+              tests/test_bottom_hole_in_boss.py
               tests/test_drill_point.py
               tests/test_combined_bosses.py
               tests/test_side_outline_bosses.py

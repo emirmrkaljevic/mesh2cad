@@ -252,12 +252,26 @@ def test_truncated_inner_cone_in_a_top_boss_is_refused():
     assert "a drill point on a blind hole is not supported yet" in _refuse(solid)
 
 
-def test_hole_from_the_plate_bottom_that_stops_in_the_boss_is_refused():
-    """Entering from the bottom and stopping inside the boss stays refused."""
+def test_hole_from_the_plate_bottom_that_stops_in_the_boss():
+    """Entering from the bottom and stopping inside the boss is hole_1_depth.
+
+    The cutter used to build the solid starts 1 mm below the plate, so the
+    wall in the mesh runs from z=0 to z=9. The depth is measured from the
+    bottom face.
+    """
     boss = _top_cylinder(6.0, 8.0, 10.0, 9.0)
     hole = cq.Solid.makeCylinder(2.0, 10.0, cq.Vector(10.0, 9.0, -1.0), cq.Vector(0, 0, 1))
     solid = _plate().union(cq.Workplane().add(boss)).cut(cq.Workplane().add(hole))
-    assert "a hole that stops inside a boss is not supported yet" in _refuse(solid)
+    ref = to_mesh(solid)
+    res = convert_mesh(ref, tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= 0.1
+    assert q["volume_error_pct"] <= 1.0
+    params = _params(code)
+    assert params["hole_1_d"] == pytest.approx(4.0, abs=0.05)
+    assert params["hole_1_depth"] == pytest.approx(9.0, abs=0.05)
+    assert "blind depth from the bottom face, inside boss_1" in code
+    assert "extrude_0 - 1" in code
 
 
 def test_exporters_share_blind_depth():

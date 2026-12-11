@@ -296,12 +296,30 @@ def test_edit_boss_depth_keeps_the_point_and_refuses_breakthrough(tmp_path):
     assert script.read_bytes() == raw
 
 
-def test_drill_point_from_the_plate_bottom_into_a_top_boss_is_refused():
+def test_drill_point_from_the_plate_bottom_into_a_top_boss():
+    """The cylinder enters the boss. The point stays short of the free end.
+
+    ``hole_1_depth`` is the cylinder, measured from the plate bottom.
+    """
     boss = cq.Solid.makeCylinder(6.0, 8.0, cq.Vector(10.0, 9.0, 6.0), cq.Vector(0, 0, 1))
     wall, point = _tip_up(8.0, 0.0)
     solid = (_plate(6).union(cq.Workplane().add(boss))
              .cut(cq.Workplane().add(wall)).cut(cq.Workplane().add(point)))
-    assert "a hole that stops inside a boss is not supported yet" in _refuse(solid)
+    ref = to_mesh(solid)
+    res = convert_mesh(ref, tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= 0.1
+    assert q["volume_error_pct"] <= 1.0
+    params = _params(code)
+    assert params["hole_1_depth"] == pytest.approx(8.0, abs=0.05)
+    assert params["hole_1_tip_angle"] == pytest.approx(ANGLE, abs=0.5)
+    assert params["boss_1_h"] == pytest.approx(8.0, abs=0.05)
+    assert "cylindrical depth from the bottom face, inside boss_1" in code
+    assert "extrude_0 - 1" in code
+    assert "hole_1_tip_h" in code
+    macro, _qm = to_freecad(res.mesh, res.regions, res.tol, verify=False)
+    assert "Part.makeCone(" in macro
+    assert _params(macro)["hole_1_tip_angle"] == params["hole_1_tip_angle"]
 
 
 def test_exporters_share_the_tip_angle():
