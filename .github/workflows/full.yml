@@ -48,6 +48,9 @@ jobs:
               tests/test_outline_holes.py
               tests/test_params.py
               tests/test_mcp.py
+              tests/test_boss_top_round.py
+              tests/test_extrude_draft.py
+              tests/test_tapered_side_bosses.py
     env:
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
