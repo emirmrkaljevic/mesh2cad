@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from marks import sweep
+from marks import scad_fits, sweep
 
 pytest.importorskip("cadquery")
 import cadquery as cq  # noqa: E402
@@ -183,7 +183,7 @@ def test_other_backends_use_the_same_slot_names():
     assert "/* [Slots] */" in scad
     assert "hull()" in scad
     assert "cylinder(h=base_t + 2, d=slot_1_w);" in scad
-    assert sq is not None and sq["max_deviation"] <= 0.1
+    assert scad_fits(sq, 0.1, None)
     assert "def _slot(length, width, angle, x, y, z0, height):" in macro
     assert "result = result.cut(_slot(slot_1_len, slot_1_w, slot_1_angle," in macro
 

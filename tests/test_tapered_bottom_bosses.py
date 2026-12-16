@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from marks import sweep
+from marks import HAS_OPENSCAD, scad_fits, sweep
 
 pytest.importorskip("cadquery")
 import cadquery as cq  # noqa: E402
@@ -115,15 +115,16 @@ def test_tapered_bottom_boss_on_an_l(sigma, seed, tmp_path):
     macro, qm = to_freecad(res.mesh, res.regions, res.tol)
     limit = max(4 * res.tol, 0.1)
     assert q["max_deviation"] <= limit and q["volume_error_pct"] <= 1.0
-    assert qs["max_deviation"] <= limit and qs["volume_error_pct"] <= 1.0
+    assert scad_fits(qs, limit)
     assert qm is None or (qm["max_deviation"] <= limit and qm["volume_error_pct"] <= 1.0)
     near = 0.05 if sigma == 0.0 else 0.15
     for text in (code, scad, macro):
         _expect_frustum(text, near)
     _expect_writers(code, scad, macro)
-    against = scad_check(scad, ref, tmp_path)
-    assert against["max_deviation"] < (0.08 if sigma == 0.0 else 0.25)
-    assert against["volume_error_pct"] < 0.5
+    if HAS_OPENSCAD:
+        against = scad_check(scad, ref, tmp_path)
+        assert against["max_deviation"] < (0.08 if sigma == 0.0 else 0.25)
+        assert against["volume_error_pct"] < 0.5
 
 
 @pytest.mark.parametrize("seed", sweep([0, 1, 2]))
@@ -136,7 +137,7 @@ def test_hole_through_a_tapered_bottom_boss(sigma, seed):
     macro, qm = to_freecad(res.mesh, res.regions, res.tol)
     limit = max(4 * res.tol, 0.1)
     assert q["max_deviation"] <= limit and q["volume_error_pct"] <= 1.0
-    assert qs["max_deviation"] <= limit and qs["volume_error_pct"] <= 1.0
+    assert scad_fits(qs, limit)
     assert qm is None or (qm["max_deviation"] <= limit and qm["volume_error_pct"] <= 1.0)
     near = 0.05 if sigma == 0.0 else 0.15
     for text in (code, scad, macro):

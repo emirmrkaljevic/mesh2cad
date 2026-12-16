@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from marks import sweep
+from marks import scad_fits, sweep
 
 pytest.importorskip("cadquery")
 import cadquery as cq  # noqa: E402
@@ -159,7 +159,7 @@ def test_other_backends_name_the_blind_depth():
     assert "top - slot_1_depth" in scad
     assert "cylinder(h=slot_1_depth + 1, d=slot_1_w);" in scad
     assert "h=base_t + 2" not in scad
-    assert sq is not None and sq["max_deviation"] <= 0.1
+    assert scad_fits(sq, 0.1, None)
     bottom = to_mesh(_plate(16.0, 6.0, 0.0, 8.0, -4.0, 4.0, "bottom"))
     bres = convert_mesh(bottom, tol=0.01, with_report=False)
     bscad, bsq = to_openscad(bres.mesh, bres.regions, bres.tol)
@@ -168,7 +168,7 @@ def test_other_backends_name_the_blind_depth():
     assert "base_z0 - 1" in bscad
     assert "top - slot_1_depth" not in bscad
     assert "top = base_z0 + base_t" not in bscad
-    assert bsq is not None and bsq["max_deviation"] <= 0.1
+    assert scad_fits(bsq, 0.1, None)
     assert "_slot(slot_1_len, slot_1_w, slot_1_angle, slot_1_x, slot_1_y, top - slot_1_depth, slot_1_depth + 1)" in macro
     assert "_slot(slot_1_len, slot_1_w, slot_1_angle, slot_1_x, slot_1_y, base_z0 - 1, slot_1_depth + 1)" in bmacro
 
@@ -289,7 +289,5 @@ def test_blind_slot_survives_noise(kind, sigma, seed):
     solid = run_script(code)
     assert abs(solid.volume) == pytest.approx(abs(ref.volume), rel=0.01)
     scad, sq = to_openscad(res.mesh, res.regions, res.tol)
-    assert sq is not None
-    assert sq["max_deviation"] <= max(4 * res.tol, 0.1)
-    assert sq["volume_error_pct"] <= 1.0
+    assert scad_fits(sq, max(4 * res.tol, 0.1))
     assert _params(scad)["slot_1_depth"] == pytest.approx(depth, abs=max(0.25, 2 * sigma))

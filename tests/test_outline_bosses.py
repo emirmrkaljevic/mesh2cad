@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from marks import sweep
+from marks import scad_fits, sweep
 
 pytest.importorskip("cadquery")
 import cadquery as cq  # noqa: E402
@@ -189,7 +189,7 @@ def test_hole_through_one_straight_boss_at_005_mm(seed):
     macro, qm = to_freecad(res.mesh, res.regions, res.tol)
     limit = max(4 * res.tol, 0.1)
     assert q["max_deviation"] <= limit and q["volume_error_pct"] <= 1.0
-    assert qs["max_deviation"] <= limit and qs["volume_error_pct"] <= 1.0
+    assert scad_fits(qs, limit)
     assert qm is None or (qm["max_deviation"] <= limit and qm["volume_error_pct"] <= 1.0)
     for text in (code, scad, macro):
         params = _params(text)

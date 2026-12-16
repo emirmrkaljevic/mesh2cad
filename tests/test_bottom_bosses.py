@@ -9,7 +9,7 @@ import shutil
 
 import pytest
 
-from marks import sweep
+from marks import scad_fits, sweep
 
 pytest.importorskip("cadquery")
 import cadquery as cq  # noqa: E402
@@ -233,7 +233,7 @@ def test_bottom_boss_on_a_rectangular_plate(sigma, seed, tmp_path):
     assert params["extrude_len"] == pytest.approx(6.0, abs=0.05 if sigma == 0.0 else 0.15)
     scad, qs = to_openscad(res.mesh, res.regions, res.tol)
     macro, qm = to_freecad(res.mesh, res.regions, res.tol)
-    assert qs["max_deviation"] <= limit and qs["volume_error_pct"] <= 1.0
+    assert scad_fits(qs, limit)
     assert qm is None or (qm["max_deviation"] <= limit and qm["volume_error_pct"] <= 1.0)
     assert _params(scad)["boss_1_side"] == _params(macro)["boss_1_side"] == -1.0
     if shutil.which("openscad"):

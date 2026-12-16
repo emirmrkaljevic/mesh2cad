@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from marks import sweep
+from marks import HAS_OPENSCAD, scad_fits, sweep
 
 pytest.importorskip("cadquery")
 import cadquery as cq  # noqa: E402
@@ -80,7 +80,7 @@ def test_tapered_boss_on_a_box(sigma, seed):
     macro, qm = to_freecad(res.mesh, res.regions, res.tol)
     limit = max(4 * res.tol, 0.1)
     assert q["max_deviation"] <= limit and q["volume_error_pct"] <= 1.0
-    assert qs["max_deviation"] <= limit and qs["volume_error_pct"] <= 1.0
+    assert scad_fits(qs, limit)
     assert qm is None or (qm["max_deviation"] <= limit and qm["volume_error_pct"] <= 1.0)
     near = 0.05 if sigma == 0.0 else 0.15
     for text in (code, scad, macro):
@@ -104,7 +104,7 @@ def test_tapered_boss_on_an_l_outline(sigma, seed, tmp_path):
     macro, qm = to_freecad(res.mesh, res.regions, res.tol)
     limit = max(4 * res.tol, 0.1)
     assert q["max_deviation"] <= limit and q["volume_error_pct"] <= 1.0
-    assert qs["max_deviation"] <= limit and qs["volume_error_pct"] <= 1.0
+    assert scad_fits(qs, limit)
     assert qm is None or qm["max_deviation"] <= limit
     near = 0.05 if sigma == 0.0 else 0.15
     for text in (code, scad, macro):
@@ -116,9 +116,10 @@ def test_tapered_boss_on_an_l_outline(sigma, seed, tmp_path):
     assert "cylinder(h=boss_1_h, d1=boss_1_d, d2=boss_1_top_d);" in scad
     assert "Part.makeCone(boss_1_d / 2, boss_1_top_d / 2, boss_1_h," in macro
     assert ".circle(boss_1_d / 2).extrude(boss_1_h)" not in code
-    against = scad_check(scad, ref, tmp_path)
-    assert against["max_deviation"] < (0.08 if sigma == 0.0 else 0.25)
-    assert against["volume_error_pct"] < 0.5
+    if HAS_OPENSCAD:
+        against = scad_check(scad, ref, tmp_path)
+        assert against["max_deviation"] < (0.08 if sigma == 0.0 else 0.25)
+        assert against["volume_error_pct"] < 0.5
 
 
 def test_through_hole_on_a_tapered_box_boss():
@@ -126,7 +127,7 @@ def test_through_hole_on_a_tapered_box_boss():
     code, q = to_cadquery(res.mesh, res.regions, res.tol)
     scad, qs = to_openscad(res.mesh, res.regions, res.tol)
     macro, _qm = to_freecad(res.mesh, res.regions, res.tol)
-    assert q["max_deviation"] <= 0.1 and qs["max_deviation"] <= 0.1
+    assert q["max_deviation"] <= 0.1 and scad_fits(qs, 0.1, None)
     for text in (code, scad, macro):
         params = _expect_frustum(text, 16.0, 12.47, 10.0, 0.05)
         assert params["hole_1_d"] == pytest.approx(6.0, abs=0.05)
@@ -143,14 +144,15 @@ def test_through_hole_on_a_tapered_outline_boss(tmp_path):
     code, q = to_cadquery(res.mesh, res.regions, res.tol)
     scad, qs = to_openscad(res.mesh, res.regions, res.tol)
     macro, _qm = to_freecad(res.mesh, res.regions, res.tol)
-    assert q["max_deviation"] <= 0.1 and qs["max_deviation"] <= 0.1
+    assert q["max_deviation"] <= 0.1 and scad_fits(qs, 0.1, None)
     for text in (code, scad, macro):
         params = _expect_frustum(text, 12.0, 9.75, 8.0, 0.05)
         assert params["hole_1_d"] == pytest.approx(4.0, abs=0.05)
         assert "extrude_len + boss_1_h" in text
-    against = scad_check(scad, ref, tmp_path)
-    assert against["max_deviation"] < 0.08
-    assert against["volume_error_pct"] < 0.5
+    if HAS_OPENSCAD:
+        against = scad_check(scad, ref, tmp_path)
+        assert against["max_deviation"] < 0.08
+        assert against["volume_error_pct"] < 0.5
 
 
 def _noisy_hole(solid, seed, base, top, height, hole, where):
@@ -161,7 +163,7 @@ def _noisy_hole(solid, seed, base, top, height, hole, where):
     macro, qm = to_freecad(res.mesh, res.regions, res.tol)
     limit = max(4 * res.tol, 0.1)
     assert q["max_deviation"] <= limit and q["volume_error_pct"] <= 1.0
-    assert qs["max_deviation"] <= limit and qs["volume_error_pct"] <= 1.0
+    assert scad_fits(qs, limit)
     assert qm is None or (qm["max_deviation"] <= limit and qm["volume_error_pct"] <= 1.0)
     for text in (code, scad, macro):
         params = _expect_frustum(text, base, top, height, 0.15)
