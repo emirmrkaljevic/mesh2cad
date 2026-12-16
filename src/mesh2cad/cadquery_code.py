@@ -24,7 +24,8 @@ A quarter-torus fillet on a vertical boss
 or hole becomes ``boss_N_fillet``, ``boss_N_top_r`` (the round on the free end
 of a straight cylinder boss), ``hole_N_rim_r``, ``hole_N_bot_rim_r``, or
 ``hole_N_floor_r``, applied with ``Solid.fillet`` on that circular edge. A
-free-end round on a cone frustum stays refused. A
+free-end round on a cone frustum is that fillet on the circle of radius
+``boss_N_top_d / 2``. A
 straight extrusion of a 2D outline is a
 ``polyline`` extruded by ``extrude_len``. A drafted Z extrusion passes
 ``taper=extrude_draft`` when the outline is convex, and a ruled loft of the
@@ -327,6 +328,11 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
                     f"{low} / 2, {high} / 2, {n}_h, "
                     f"cq.Vector({n}_x, {n}_y, {z}), cq.Vector(0, 0, 1))))"
                 )
+                if "top_r" in boss:
+                    # side < 0: z is the free end. side > 0: z is the face.
+                    free_z = f"({z} if {n}_side < 0 else ({z}) + {n}_h)"
+                    body.append(_cq_fillet(
+                        f"{n}_x, {n}_y, {free_z}", f"{n}_top_d / 2", f"{n}_top_r"))
             else:
                 body.append(
                     f"result = result.union(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, {z}))"
@@ -339,6 +345,10 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
                 f"{n}_d / 2, {n}_top_d / 2, {n}_h, "
                 f"cq.Vector({n}_x, {n}_y, extrude_0 + extrude_len), cq.Vector(0, 0, 1))))"
             )
+            if "top_r" in boss:
+                body.append(_cq_fillet(
+                    f"{n}_x, {n}_y, extrude_0 + extrude_len + {n}_h",
+                    f"{n}_top_d / 2", f"{n}_top_r"))
         else:
             body.append(
                 f"result = result.union(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, extrude_0 + extrude_len))"
@@ -384,7 +394,10 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
             "    from pathlib import Path",
             "    cq.exporters.export(result, str(Path(__file__).with_suffix(\".step\")))",
             "    print(\"wrote\", Path(__file__).with_suffix(\".step\"))", ""]
-    return "\n".join(head + params + ["", "# --- model ---"] + body + tail)
+    model = ["", "# --- model ---"]
+    if _needs_circle_edges(feats):
+        model += [_CIRCLE_EDGES, ""]
+    return "\n".join(head + params + model + body + tail)
 
 
 def _render_bracket(feats: dict, tol: float, source: str | None) -> str:
@@ -460,6 +473,11 @@ def render(feats: dict, tol: float = 0.01, source: str | None = None) -> str:
             body.append(f"result = result.union(cq.Workplane().add(cq.Solid.makeCone("
                         f"{n}_d / 2, {n}_top_d / 2, {n}_h, "
                         f"cq.Vector({n}_x, {n}_y, top), cq.Vector(0, 0, 1))))")
+            if "top_r" in d:
+                # The free-end circle is the sharp cone at boss_N_top_d, not
+                # the base diameter. The fillet stays tangent to both.
+                body.append(_cq_fillet(
+                    f"{n}_x, {n}_y, top + {n}_h", f"{n}_top_d / 2", f"{n}_top_r"))
         elif "draft_deg" in d:
             body.append(f"result = result.union(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, top))"
                         f".circle({n}_d / 2).extrude({n}_h, taper={n}_draft_deg))")

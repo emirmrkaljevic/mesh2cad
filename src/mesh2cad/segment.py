@@ -187,6 +187,11 @@ def segment(m: trimesh.Trimesh, tol: float, angle_deg: float = 20.0,
         # a fillet between a plane and a coaxial cylinder is a torus. Claim it
         # last so a miss leaves the planes, cylinders and cones alone.
         out = _claim_tori(m, nb, out, tol)
+    if cones:
+        # a round on the free end of a cone frustum is the same kind of torus,
+        # tangent to the cone instead of a cylinder. The band is otherwise
+        # fitted as a sphere.
+        out = _claim_cone_tori(m, nb, out, tol)
     if cylinders and spheres:
         # a box with every edge filleted meets in sphere octants. Claim that
         # only when one radius fits all twelve edges; a miss leaves the
@@ -3027,6 +3032,366 @@ def _torus_ring(m, nb, torus, measure, origin, Rc, h_plane, side, tol):
         if ce + max(2.0 * tol, 1e-4) < te:
             return None
     return faces
+
+
+def _cone_outward_band(m, region, cone) -> bool:
+    """True when the cone normals point away from the axis, as a boss wall does."""
+    axis = np.asarray(cone.axis, float)
+    axis = axis / max(float(np.linalg.norm(axis)), 1e-12)
+    apex = np.asarray(cone.apex, float)
+    cen = m.triangles_center[region.faces]
+    radial = cen - apex
+    radial = radial - np.outer(radial @ axis, axis)
+    rho = np.linalg.norm(radial, axis=1)
+    if float(np.median(rho)) < 0.4:
+        return False
+    er = radial / np.maximum(rho, 1e-12)[:, None]
+    return float(np.mean(np.sum(m.face_normals[region.faces] * er, axis=1))) > 0.2
+
+
+def _cone_tube(cone, z_plane: float, side: float, radius: float):
+    """``(major, center_z)`` of a torus tangent to ``cone`` and the plane at ``z_plane``.
+
+    ``side`` is +1 when the plane is above the material, so the tube centre
+    is below the plane.
+    """
+    axis = np.asarray(cone.axis, float)
+    axis = axis / max(float(np.linalg.norm(axis)), 1e-12)
+    apex = np.asarray(cone.apex, float)
+    alpha = float(cone.half_angle)
+    if not (0.02 < alpha < math.pi / 2 - 0.02):
+        return None
+    center_z = float(z_plane) - float(side) * float(radius)
+    # h is the distance from the apex along the cone axis. The tube centre
+    # shares the apex's x and y on a vertical cone.
+    h = (np.array([float(apex[0]), float(apex[1]), center_z]) - apex) @ axis
+    if h <= float(radius):
+        return None
+    major = (h * math.sin(alpha) - float(radius)) / math.cos(alpha)
+    if not math.isfinite(major) or major <= max(0.3, 0.25 * float(radius)):
+        return None
+    return float(major), center_z
+
+
+def _score_cone_torus(m, cone, origin_xy, z_plane, side, radius, tol):
+    """p70 residual of one cone-tangent torus, or None when the band is not a fillet."""
+    got = _cone_tube(cone, z_plane, side, radius)
+    if got is None:
+        return None
+    major, center_z = got
+    cen = m.triangles_center
+    rho = np.hypot(cen[:, 0] - origin_xy[0], cen[:, 1] - origin_xy[1])
+    z = cen[:, 2]
+    up = np.array([0.0, 0.0, 1.0])
+    ang = np.abs(m.face_normals @ up)
+    pad = max(2.0 * tol, 0.12 * radius)
+    z_lo = min(z_plane, center_z) - pad
+    z_hi = max(z_plane, center_z) + pad
+    box = ((rho > major - radius - pad) & (rho < major + radius + pad)
+           & (z > z_lo) & (z < z_hi))
+    arc = box & (ang > 0.18) & (ang < 0.92)
+    if int(arc.sum()) < 16:
+        return None
+    err = np.abs(np.hypot(rho[arc] - major, z[arc] - center_z) - radius)
+    if float(np.percentile(err, 70)) > max(6.0 * tol, 0.12 * radius):
+        return None
+    meridional = np.arctan2(z[arc] - center_z, rho[arc] - major)
+    span = _covering_span(meridional)
+    if span < np.radians(40.0) or span > np.radians(150.0):
+        return None
+    around = np.array([origin_xy[0], origin_xy[1], 0.0])
+    if _angular_gap(np.array([0.0, 0.0, 1.0]), around, cen[arc]) > np.radians(42.0):
+        return None
+    return float(np.percentile(err, 70)), major, center_z
+
+
+def _outer_cone_minor(m, cone, origin_xy, z_plane, side, radius, r_max, tol):
+    """Minor radius from the outer vertices of a cone-tangent fillet.
+
+    Centroids of the tessellation sit inside each chord, so the circle they
+    pick is small. Vertices left on the surface are the outer envelope.
+    """
+    cen = m.triangles_center
+    rho = np.hypot(cen[:, 0] - origin_xy[0], cen[:, 1] - origin_xy[1])
+    z = cen[:, 2]
+    ang = np.abs(m.face_normals @ np.array([0.0, 0.0, 1.0]))
+    got = _cone_tube(cone, z_plane, side, radius)
+    if got is None:
+        return radius
+    major, center_z = got
+    pad = max(2.0 * tol, 0.2 * radius)
+    dist0 = np.hypot(rho - major, z - center_z)
+    # Stay on the fillet. The cone wall and the end disk sit in the same
+    # box and would pull the radius.
+    band = ((np.abs(dist0 - radius) < max(4.0 * tol, 0.55 * radius))
+            & (ang > 0.22) & (ang < 0.88)
+            & (z > min(z_plane, center_z) - pad) & (z < max(z_plane, center_z) + pad))
+    if int(band.sum()) < 12:
+        return radius
+    pts = m.vertices[np.unique(m.faces[np.where(band)[0]])]
+    rv = np.hypot(pts[:, 0] - origin_xy[0], pts[:, 1] - origin_xy[1])
+    zv = pts[:, 2]
+    best = None
+    hi = min(r_max, max(radius * 1.55, radius + 0.5))
+    # Chords lie inside the tube, so the centroid radius is short. Match a
+    # high percentile of these vertices, and do not move the radius downward.
+    for trial in np.linspace(radius, max(radius + 1e-6, hi), 21):
+        tube = _cone_tube(cone, z_plane, side, float(trial))
+        if tube is None:
+            continue
+        maj, cz = tube
+        dist = np.hypot(rv - maj, zv - cz)
+        err = abs(float(np.percentile(dist, 92)) - float(trial))
+        if best is None or err < best[0]:
+            best = (err, float(trial))
+    limit = max(4.0 * tol, 0.1 * radius)
+    if best is None or best[0] > limit or best[1] < radius:
+        return radius
+    return best[1]
+
+
+def _cone_torus_faces(m, nb, torus, cone, origin_xy, z_plane, tol):
+    """Faces of the fillet ring, or None when it does not close."""
+    cen = m.triangles_center
+    dist = torus.distance(cen)
+    rho = np.hypot(cen[:, 0] - origin_xy[0], cen[:, 1] - origin_xy[1])
+    z = cen[:, 2]
+    # plane distance along Z; the end disk is perpendicular to Z
+    d_plane = np.abs(z - z_plane)
+    d_cone = cone.distance(cen)
+    rad = float(torus.minor)
+    major = float(torus.major)
+    pad = max(2.5 * tol, 0.18 * rad)
+    box = ((rho > major - rad - pad) & (rho < major + rad + pad)
+           & (z > min(z_plane, torus.center[2]) - pad)
+           & (z < max(z_plane, torus.center[2]) + pad))
+    margin = max(2.0 * tol, 0.08 * rad)
+    gate = max(5.0 * tol, 0.18 * rad)
+    core = box & (dist + margin < d_plane) & (dist + margin < d_cone) & (dist <= gate)
+    if int(core.sum()) < 12:
+        return None
+    selected = core.copy()
+    loose = max(gate, 0.28 * rad)
+    stack = list(np.where(core)[0])
+    seen = selected.copy()
+    while stack:
+        f = int(stack.pop())
+        for g in nb[f]:
+            if seen[g] or not box[g]:
+                continue
+            seen[g] = True
+            if dist[g] > loose or dist[g] > d_plane[g] + margin or dist[g] > d_cone[g] + margin:
+                continue
+            selected[g] = True
+            stack.append(g)
+    faces = np.where(selected)[0]
+    if len(faces) < 12:
+        return None
+    # one ring, not a second fillet on the same axis
+    comps = []
+    fset = set(int(f) for f in faces)
+    visited = set()
+    for s in faces:
+        s = int(s)
+        if s in visited:
+            continue
+        comp, q = [], deque([s])
+        visited.add(s)
+        while q:
+            f = q.popleft()
+            comp.append(f)
+            for g in nb[f]:
+                if g in fset and g not in visited:
+                    visited.add(g)
+                    q.append(g)
+        comps.append(np.asarray(comp, int))
+    comps.sort(key=len, reverse=True)
+    faces = comps[0]
+    if len(faces) < 12:
+        return None
+    around = np.array([origin_xy[0], origin_xy[1], 0.0])
+    if _angular_gap(np.array([0.0, 0.0, 1.0]), around, m.triangles_center[faces]) > np.radians(40.0):
+        return None
+    pts = m.vertices[np.unique(m.faces[faces])]
+    err = float(np.percentile(torus.distance(pts), 90))
+    if err > max(6.0 * tol, 0.12 * rad) or err > 0.2 * rad:
+        return None
+    # a sphere that is this fillet is absorbed whole when it lies on the torus
+    return faces
+
+
+def _apply_cone_torus_claims(m, regs, claims, tol):
+    """Cut claimed fillet faces out of their regions and sew in the tori."""
+    nface = len(m.faces)
+    which = -np.ones(nface, int)
+    for k, claim in enumerate(claims):
+        which[claim["faces"]] = k
+    claimed = which >= 0
+    area = m.area_faces
+    out = []
+    for reg in regs:
+        if not len(reg.faces):
+            continue
+        keep = reg.faces[~claimed[reg.faces]]
+        if len(keep) == 0:
+            continue
+        surf = reg.surface
+        if len(keep) != len(reg.faces):
+            pts = m.vertices[np.unique(m.faces[keep])]
+            if isinstance(surf, Sphere):
+                host = -1
+                if np.any(which[reg.faces] >= 0):
+                    host = int(np.bincount(which[reg.faces][which[reg.faces] >= 0]).argmax())
+                if host >= 0:
+                    limit = max(6.0 * tol, 0.25 * claims[host]["torus"].minor)
+                    if float(np.percentile(claims[host]["torus"].distance(pts), 90)) <= limit:
+                        which[keep] = host
+                        continue
+                    plane = claims[host].get("plane")
+                    if plane is not None and float(np.percentile(plane.distance(pts), 90)) <= max(4.0 * tol, 0.08):
+                        if float(np.asarray(plane.normal, float) @ m.face_normals[keep].mean(0)) < 0.0:
+                            plane = Plane(-plane.normal, -plane.d)
+                        surf = plane
+                        out.append(Region(keep, surf, float(area[keep].sum())))
+                        continue
+                if len(keep) < 12:
+                    continue
+                surf = refine_sphere(surf, pts)
+            elif isinstance(surf, Cone) and len(keep) >= 8:
+                surf = refine_cone(surf, pts)
+        out.append(Region(keep, surf, float(area[keep].sum())))
+    for k, claim in enumerate(claims):
+        faces = np.where(which == k)[0]
+        if len(faces) < 8:
+            continue
+        out.append(Region(faces, claim["torus"], float(area[faces].sum())))
+    return [r for r in out if len(r.faces)]
+
+
+def _claim_cone_tori(m, nb, regs, tol):
+    """Rebuild a free-end round on a cone frustum as one torus.
+
+    The fillet is tangent to the cone and to the flat end. It is not a
+    quarter torus on a cylinder, so the cylinder claimer leaves the band
+    fitted as a sphere. A miss returns ``regs`` unchanged. Only a vertical
+    outward cone is considered; a side-wall frustum is left alone.
+    """
+    total = float(m.area_faces.sum()) or 1.0
+    claims = []
+    used = np.zeros(len(m.faces), bool)
+    for region in regs:
+        cone = region.surface
+        if not isinstance(cone, Cone) or cone.half_angle <= 0.05 or not len(region.faces):
+            continue
+        axis = np.asarray(cone.axis, float)
+        axis = axis / max(float(np.linalg.norm(axis)), 1e-12)
+        if abs(float(axis[2])) < 0.98:
+            continue
+        if not _cone_outward_band(m, region, cone):
+            continue
+        apex = np.asarray(cone.apex, float)
+        cens = m.triangles_center[region.faces]
+        if _angular_gap(axis, apex, cens) > np.radians(50.0):
+            continue
+        z = m.vertices[np.unique(m.faces[region.faces])][:, 2]
+        z_lo, z_hi = float(np.percentile(z, 2)), float(np.percentile(z, 98))
+        if z_hi - z_lo < max(4.0 * tol, 0.4):
+            continue
+        origin_xy = (float(apex[0]), float(apex[1]))
+        candidates = []
+        for cap in regs:
+            if isinstance(cap.surface, Plane) and 1.0 <= cap.area <= 0.2 * total:
+                candidates.append((cap, cap.surface))
+            elif isinstance(cap.surface, Sphere) and 1.0 <= cap.area <= 0.25 * total:
+                # The end disk is often absorbed into the same sphere as the fillet.
+                recovered = _disk_plane(m, cap, axis, apex, tol)
+                if recovered is not None:
+                    candidates.append((cap, recovered))
+        for cap, plane in candidates:
+            n = np.asarray(plane.normal, float)
+            nlen = float(np.linalg.norm(n))
+            if nlen < 1e-9 or abs(float(n[2]) / nlen) < 0.96:
+                continue
+            z_plane = float(plane.d) / float(n[2])
+            disk = m.triangles_center[cap.faces]
+            rho = np.hypot(disk[:, 0] - origin_xy[0], disk[:, 1] - origin_xy[1])
+            end_r = max(_cone_radius_here(cone, z_lo), _cone_radius_here(cone, z_hi))
+            if end_r < 0.5 or float(np.median(rho)) > 0.95 * end_r:
+                continue
+            if cap.area > 1.4 * math.pi * end_r * end_r:
+                continue
+            if z_plane >= z_hi:
+                side, gap = 1.0, z_plane - z_hi
+            elif z_plane <= z_lo:
+                side, gap = -1.0, z_lo - z_plane
+            else:
+                continue
+            if gap < max(3.0 * tol, 0.15) or gap > max(6.0, 0.6 * end_r):
+                continue
+            # The axial gap is shorter than the radius, because the cone
+            # meets the torus above the tube centre. Do not cap the search at
+            # that gap: the triangle centres sit inside the surface and the
+            # outer vertices have to be free to pull the radius back out.
+            r_min = max(0.35, 3.0 * tol)
+            r_max = min(0.85 * end_r, 8.0)
+            if r_max <= r_min + 0.15:
+                continue
+            best = None
+            for rad in np.linspace(r_min, r_max, 36):
+                scored = _score_cone_torus(m, cone, origin_xy, z_plane, side, float(rad), tol)
+                if scored is None:
+                    continue
+                if best is None or scored[0] < best[0]:
+                    best = (scored[0], float(rad), scored[1], scored[2])
+            if best is None:
+                continue
+            score, rad, major, center_z = best
+            fine_lo = max(r_min, rad * 0.85)
+            fine_hi = min(r_max, rad * 1.15)
+            for trial in np.linspace(fine_lo, fine_hi, 17):
+                scored = _score_cone_torus(m, cone, origin_xy, z_plane, side, float(trial), tol)
+                if scored is not None and scored[0] < score:
+                    score, rad, major, center_z = scored[0], float(trial), scored[1], scored[2]
+            if score > max(6.0 * tol, 0.1 * rad):
+                continue
+            rad = _outer_cone_minor(m, cone, origin_xy, z_plane, side, rad, r_max, tol)
+            tube = _cone_tube(cone, z_plane, side, rad)
+            if tube is None:
+                continue
+            major, center_z = tube
+            axis_out = np.array([0.0, 0.0, side])
+            centre = np.array([origin_xy[0], origin_xy[1], center_z])
+            torus = Torus(axis_out, centre, major, rad, False)
+            faces = _cone_torus_faces(m, nb, torus, cone, origin_xy, z_plane, tol)
+            if faces is None or used[faces].any():
+                continue
+            # a sphere labelled on this band is the fillet; take the faces that
+            # already sit on the torus even when the ring grow stopped short
+            for other in regs:
+                if not isinstance(other.surface, Sphere) or not len(other.faces):
+                    continue
+                if used[other.faces].any():
+                    continue
+                pts = m.vertices[np.unique(m.faces[other.faces])]
+                if float(np.percentile(torus.distance(pts), 80)) <= max(6.0 * tol, 0.16 * rad):
+                    faces = np.unique(np.concatenate([faces, other.faces]))
+            claims.append({"faces": faces, "torus": torus, "plane": plane})
+            used[faces] = True
+            break
+    if not claims:
+        return regs
+    return _apply_cone_torus_claims(m, regs, claims, tol)
+
+
+def _cone_radius_here(cone, z: float) -> float:
+    """Radius of ``cone`` at world height ``z``."""
+    axis = np.asarray(cone.axis, float)
+    apex = np.asarray(cone.apex, float)
+    comp = float(axis[2])
+    if abs(comp) < 1e-9:
+        return float("nan")
+    h = (float(z) - float(apex[2])) / comp
+    return float(h * math.tan(float(cone.half_angle)))
 
 
 def _claim_tori(m, nb, regs, tol):

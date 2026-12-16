@@ -3,7 +3,7 @@
 A 60×40×6 plate carries an Ø12 boss, 8 mm tall, with a 1.5 mm round on the
 free end. The same boss with a hole through it, and with a fillet at the base
 as well, stays inside the usual script gate. A cone frustum with that round
-stays refused.
+is covered in test_tapered_boss_round.py.
 """
 import re
 
@@ -142,10 +142,13 @@ def test_a_base_fillet_alone_does_not_grow_a_top_round():
     assert "boss_1_top_r" not in params
 
 
-def test_a_frustum_with_a_free_end_round_stays_refused():
+def test_a_frustum_with_a_free_end_round_is_named():
     _ref, res = _fit(_boss(frustum=True, top_r=0.0), 0.0, 0)
-    with pytest.raises(Unsupported, match="sphere faces are not supported yet"):
-        to_cadquery(res.mesh, res.regions, res.tol)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    assert q["max_deviation"] <= max(4 * res.tol, 0.1)
+    params = _params(code)
+    assert "boss_1_top_r" in params
+    assert "boss_1_top_d" in params
 
 
 def _script(tmp_path, wp, name="plate.py"):

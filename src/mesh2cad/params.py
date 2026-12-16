@@ -665,16 +665,35 @@ def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
         idx = top_r.group(1)
         height = scalars.get(f"boss_{idx}_h")
         diameter = scalars.get(f"boss_{idx}_d")
-        if diameter is not None and value >= diameter / 2.0 - 1e-9:
+        free_d = scalars.get(f"boss_{idx}_top_d", diameter)
+        free_name = f"boss_{idx}_top_d" if f"boss_{idx}_top_d" in scalars else f"boss_{idx}_d"
+        if free_d is not None and value >= free_d / 2.0 - 1e-9:
             raise GeometryError(
-                f"{name}={format_number(value)} is at least half of boss_{idx}_d "
-                f"({format_number(diameter / 2.0)} mm)"
+                f"{name}={format_number(value)} is at least half of {free_name} "
+                f"({format_number(free_d / 2.0)} mm)"
             )
         if height is not None and value > height + 1e-9:
             raise GeometryError(
                 f"{name}={format_number(value)} is greater than the boss height "
                 f"({format_number(height)} mm)"
             )
+        if (free_d is not None and diameter is not None and height is not None
+                and height > 0.0 and f"boss_{idx}_top_d" in scalars):
+            from .parametric import frustum_end_major
+            pred = frustum_end_major(diameter / 2.0, free_d / 2.0, height, value)
+            if pred is not None:
+                major, sin_a, _cos_a = pred
+                if major <= 0.05:
+                    raise GeometryError(
+                        f"{name}={format_number(value)} does not fit in the free end "
+                        f"of boss_{idx} (radius {format_number(free_d / 2.0)} mm)"
+                    )
+                reach = value * (1.0 - sin_a)
+                if reach >= height - 1e-9:
+                    raise GeometryError(
+                        f"{name}={format_number(value)} does not fit in the boss height "
+                        f"({format_number(height)} mm)"
+                    )
         base = scalars.get(f"boss_{idx}_fillet")
         if base is not None and height is not None and value + float(base) >= height - 1e-9:
             raise GeometryError(

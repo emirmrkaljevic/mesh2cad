@@ -11,10 +11,9 @@ Supported parts:
   after that fillet when its wall clears the rounds (the eight corner spheres
   stay part of ``edge_fillet_r``), a quarter-torus
   fillet on a vertical boss or hole: ``boss_N_fillet`` at the base of a straight
-  boss, ``boss_N_top_r`` on the free end of a straight cylinder boss,
+  boss, ``boss_N_top_r`` on the free end of a straight cylinder or cone-frustum boss,
   ``hole_N_rim_r`` / ``hole_N_bot_rim_r`` on a through-hole rim, and
-  ``hole_N_floor_r`` where a blind-hole floor meets the wall. A free-end round
-  on a cone frustum stays refused, and an L-bracket
+  ``hole_N_floor_r`` where a blind-hole floor meets the wall. An L-bracket
   extruded along Z whose vertical edges, including the inner corner, share one
   radius (``fillet_r``, with outer sizes ``base_x`` / ``base_y`` / ``base_t``
   and leg thicknesses ``leg_x`` / ``leg_y``), plus round through-holes in the
@@ -899,13 +898,104 @@ def quarter_ring_volume(wall_r: float, minor: float, outside: bool) -> float:
     return 2.0 * math.pi * centre * area
 
 
+def frustum_end_major(base_r: float, free_r: float, height: float, radius: float):
+    """``(major, sin_a, cos_a)`` of a round tangent to a frustum and its free end.
+
+    ``base_r`` is the radius at the face the boss sits on. ``free_r`` is the
+    sharp radius where the cone meets the free-end plane. ``sin_a`` is
+    positive when that free end is the narrower one. The tube centre sits
+    ``radius`` off the plane, on the material side, and the same distance off
+    the cone. Returns None when the cone has no usable height.
+    """
+    height = float(height)
+    if height <= 1e-9:
+        return None
+    delta = float(base_r) - float(free_r)
+    hyp = math.hypot(delta, height)
+    if hyp <= 1e-9:
+        return None
+    sin_a = delta / hyp
+    cos_a = height / hyp
+    if cos_a <= 1e-6:
+        return None
+    major = float(free_r) - float(radius) * (1.0 - sin_a) / cos_a
+    if not math.isfinite(major):
+        return None
+    return major, sin_a, cos_a
+
+
+def frustum_round_volume(base_r: float, free_r: float, height: float, radius: float) -> float:
+    """Volume a free-end round removes from a sharp frustum.
+
+    The cross-section is the corner between the cone wall and the end plane,
+    outside the tangent arc. Pappus revolves that area about the axis.
+    """
+    radius = float(radius)
+    if radius <= 0.0:
+        return 0.0
+    got = frustum_end_major(base_r, free_r, height, radius)
+    if got is None:
+        return 0.0
+    major, sin_a, cos_a = got
+    if major <= 0.0:
+        return 0.0
+    k = (1.0 - sin_a) / cos_a
+    # local (radial, axial), origin at the tube centre, +axial toward the plane
+    corner = (radius * k, radius)
+    contact = (radius * cos_a, radius * sin_a)
+    cap = (0.0, radius)
+    poly = (cap, corner, contact)
+
+    def _area_centroid(pts):
+        acc = cx = cy = 0.0
+        count = len(pts)
+        for i, (x0, y0) in enumerate(pts):
+            x1, y1 = pts[(i + 1) % count]
+            cross = x0 * y1 - x1 * y0
+            acc += cross
+            cx += (x0 + x1) * cross
+            cy += (y0 + y1) * cross
+        area = 0.5 * acc
+        if abs(area) < 1e-12:
+            return 0.0, 0.0, 0.0
+        return area, cx / (6.0 * area), cy / (6.0 * area)
+
+    poly_a, poly_x, poly_y = _area_centroid(poly)
+    beta = math.atan2(sin_a, cos_a)
+    theta = math.pi / 2.0 - beta
+    if theta <= 1e-6 or theta >= math.pi - 1e-6:
+        return 0.0
+    sector_a = 0.5 * radius * radius * theta
+    bisector = beta + 0.5 * theta
+    arm = 2.0 * radius * math.sin(0.5 * theta) / (1.5 * theta)
+    sector_x = arm * math.cos(bisector)
+    sector_y = arm * math.sin(bisector)
+    tri = ((0.0, 0.0), cap, contact)
+    tri_a, tri_x, tri_y = _area_centroid(tri)
+    # sector minus the triangle to the chord is the slice under the arc
+    seg_a = sector_a - tri_a
+    if abs(seg_a) < 1e-12 or abs(poly_a) < 1e-12:
+        return 0.0
+    seg_x = (sector_a * sector_x - tri_a * tri_x) / seg_a
+    seg_y = (sector_a * sector_y - tri_a * tri_y) / seg_a
+    removed_a = poly_a - seg_a
+    if removed_a <= 1e-9:
+        return 0.0
+    removed_x = (poly_a * poly_x - seg_a * seg_x) / removed_a
+    centre = major + removed_x
+    if centre <= 0.0:
+        return 0.0
+    return 2.0 * math.pi * centre * removed_a
+
+
 def _apply_torus_fillets(stacks, tori, plane_coords, tol: float) -> None:
     """Extend each straight cylinder through a tangent quarter-torus fillet.
 
     The cylinder region stops where the fillet starts, so the nominal boss or
     hole would come out short. The end is moved out to the tangent plane and
     the minor radius is stored on that end. A fillet whose axis is not Z is
-    refused: the emitters only write the vertical case.
+    refused: the emitters only write the vertical case. A free-end round on a
+    cone frustum is the same torus, tangent to the cone instead of a cylinder.
     """
     if not tori:
         return
@@ -937,6 +1027,19 @@ def _apply_torus_fillets(stacks, tori, plane_coords, tol: float) -> None:
                 "torus fillet is not the base of a straight boss, the rim of a hole, "
                 "or the floor of a blind hole"
             )
+        cone_hit = _match_frustum_round(coaxial, torus, plane_c, tol) if not torus.inner else None
+        if cone_hit is not None:
+            seg, end, sharp = cone_hit
+            if end == "za":
+                seg.za = plane_c
+                seg.ra = sharp
+            else:
+                seg.zb = plane_c
+                seg.rb = sharp
+            if seg.za > seg.zb:
+                raise Unsupported("torus fillet reverses its cone")
+            seg.fillets[end] = (minor, "top")
+            continue
         match = None
         radius_hit = False
         for st in coaxial:
@@ -1012,13 +1115,54 @@ def _hole_fillets(seg, hole: dict) -> None:
             raise Unsupported("torus on a hole is not a rim or a floor fillet")
 
 
-def _boss_fillet(seg, from_sign: int, boss: dict) -> None:
-    """Copy a base fillet and a free-end round onto a straight boss.
+def _match_frustum_round(stacks, torus, plane_c: float, tol: float):
+    """``(seg, end, sharp_radius)`` when ``torus`` rounds one frustum's free end.
 
-    The free-end round is the convex quarter torus (outer equator) on a
-    straight cylinder. A cone, a chamfer, or a draft is refused earlier,
-    while the torus is matched to that profile. An inner torus on the free
-    end is not that round and stays refused.
+    The cone stops at the tangency, short of the plane. The sharp radius is
+    the cone extended to that plane. A miss returns None and the cylinder
+    matcher still runs.
+    """
+    minor = float(torus.minor)
+    slack = max(8.0 * tol, 0.45)
+    for st in stacks:
+        if not st.outward or len(st.segs) != 1 or st.segs[0].kind != "cone":
+            continue
+        seg = st.segs[0]
+        za, zb = float(seg.za), float(seg.zb)
+        if abs(plane_c - zb) <= abs(plane_c - za):
+            end, end_z, other_z = "zb", zb, za
+            end_r, other_r = float(seg.rb), float(seg.ra)
+        else:
+            end, end_z, other_z = "za", za, zb
+            end_r, other_r = float(seg.ra), float(seg.rb)
+        # the plane is beyond this end, away from the rest of the cone
+        if (plane_c - end_z) * (other_z - end_z) > 0.0:
+            continue
+        gap = abs(plane_c - end_z)
+        if gap > minor + slack or gap < max(2.0 * tol, 0.05):
+            continue
+        span = zb - za
+        if abs(span) < 1e-6:
+            continue
+        slope = (float(seg.rb) - float(seg.ra)) / span
+        sharp = end_r + slope * (plane_c - end_z)
+        if not math.isfinite(sharp) or sharp <= max(0.3, 0.3 * minor):
+            continue
+        height = abs(plane_c - other_z)
+        pred = frustum_end_major(other_r, sharp, height, minor)
+        if pred is None or abs(pred[0] - float(torus.major)) > max(slack, 0.3 * minor):
+            continue
+        return seg, end, sharp
+    return None
+
+
+def _boss_fillet(seg, from_sign: int, boss: dict) -> None:
+    """Copy a base fillet and a free-end round onto a boss.
+
+    The free-end round is the convex torus on a straight cylinder or on a
+    cone frustum. A chamfer or a draft is refused earlier, while the torus
+    is matched to that profile. An inner torus on the free end is not that
+    round and stays refused.
     """
     base = "za" if from_sign > 0 else "zb"
     free = "zb" if base == "za" else "za"
@@ -1359,7 +1503,10 @@ def _feature_volume(feats: dict) -> float:
             v += cyl(radius, height)
         if "fillet" in boss:
             v += quarter_ring_volume(radius, float(boss["fillet"]), True)
-        if "top_r" in boss:
+        if "top_r" in boss and "top_d" in boss:
+            v -= frustum_round_volume(
+                radius, float(boss["top_d"]) / 2.0, height, float(boss["top_r"]))
+        elif "top_r" in boss:
             # The round removes the outer corner, inside the cylinder wall.
             v -= quarter_ring_volume(radius, float(boss["top_r"]), False)
     for hole in feats["holes"]:
