@@ -214,3 +214,82 @@ def test_prusa_step_stays_exact(name):
     assert report["output"]["faces"] == _PRUSA_FACES[name]
     assert report["volume_error_pct"] < 1.0
     assert report["deviation"]["hausdorff"] < 0.5
+
+
+_ONE_TRIANGLE = """solid a
+facet normal 0 0 1
+ outer loop
+  vertex 0 0 0
+  vertex 1 0 0
+  vertex 0 1 0
+ endloop
+endfacet
+endsolid a
+"""
+
+
+def _cube_stl(tmp_path):
+    stl = tmp_path / "cube.stl"
+    to_mesh(cube()).export(str(stl))
+    return stl
+
+
+def test_cli_missing_input_is_a_plain_error(tmp_path, capsys):
+    assert main(["convert", str(tmp_path / "missing.stl"), "-o", str(tmp_path / "o.step")]) == 1
+    err = capsys.readouterr().err
+    assert "input file not found" in err and "Traceback" not in err
+    assert main(["report", str(tmp_path / "missing.stl")]) == 1
+    assert "input file not found" in capsys.readouterr().err
+
+
+def test_cli_directory_input_is_a_plain_error(tmp_path, capsys):
+    assert main(["convert", str(tmp_path), "-o", str(tmp_path / "o.step")]) == 1
+    assert "input is not a file" in capsys.readouterr().err
+
+
+def test_cli_unsupported_input_format(tmp_path, capsys):
+    txt = tmp_path / "cube.txt"
+    to_mesh(cube()).export(str(tmp_path / "cube.stl"))
+    (tmp_path / "cube.stl").rename(txt)
+    assert main(["convert", str(txt), "-o", str(tmp_path / "o.step")]) == 1
+    assert "unsupported input format" in capsys.readouterr().err
+
+
+def test_cli_mesh_without_triangles(tmp_path, capsys):
+    empty = tmp_path / "empty.stl"
+    empty.write_text("")
+    assert main(["convert", str(empty), "-o", str(tmp_path / "o.step")]) == 1
+    assert "mesh has no triangles" in capsys.readouterr().err
+    assert main(["report", str(empty)]) == 1
+    assert "mesh has no triangles" in capsys.readouterr().err
+    assert not (tmp_path / "o.step").exists()
+
+
+def test_cli_open_mesh_step_refusal_is_a_plain_error(tmp_path, capsys):
+    one = tmp_path / "one.stl"
+    one.write_text(_ONE_TRIANGLE)
+    assert main(["convert", str(one), "-o", str(tmp_path / "one.step")]) == 1
+    err = capsys.readouterr().err
+    assert "STEP write refused" in err and "Traceback" not in err
+
+
+def test_cli_bad_output_paths(tmp_path, capsys):
+    stl = _cube_stl(tmp_path)
+    assert main(["convert", str(stl), "-o", str(tmp_path / "nope" / "o.step")]) == 1
+    assert "output directory does not exist" in capsys.readouterr().err
+    assert main(["convert", str(stl), "-o", str(tmp_path)]) == 1
+    assert "output path is a directory" in capsys.readouterr().err
+    assert main(["convert", str(stl), "-o", str(tmp_path / "o.step"),
+                 "--report", str(tmp_path / "nope" / "r.json")]) == 1
+    assert "output directory does not exist" in capsys.readouterr().err
+    assert not (tmp_path / "o.step").exists()
+    assert main(["convert", str(stl), "--cadquery", str(tmp_path / "nope" / "o.py")]) == 1
+    assert "output directory does not exist" in capsys.readouterr().err
+
+
+def test_cli_good_paths_still_write(tmp_path):
+    stl = _cube_stl(tmp_path)
+    assert main(["convert", str(stl), "-o", str(tmp_path / "o.step"),
+                 "--report", str(tmp_path / "r.md")]) == 0
+    assert (tmp_path / "o.step").stat().st_size > 0
+    assert (tmp_path / "r.md").stat().st_size > 0

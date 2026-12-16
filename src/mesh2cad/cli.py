@@ -9,6 +9,46 @@ from pathlib import Path
 from . import __version__
 
 
+
+class _CliError(Exception):
+    """A problem with the command line input or output paths."""
+
+
+_MESH_SUFFIXES = (".stl", ".obj", ".ply")
+
+
+def _check_mesh_input(path: str) -> None:
+    """Reject an input the loader cannot turn into triangles, with a plain message.
+
+    Without this the loader or the segmentation raises, and the command
+    ends in a traceback.
+    """
+    from .io import load_mesh
+
+    p = Path(path)
+    if not p.exists():
+        raise _CliError(f"input file not found: {path}")
+    if not p.is_file():
+        raise _CliError(f"input is not a file: {path}")
+    if p.suffix.lower() not in _MESH_SUFFIXES:
+        raise _CliError(f"unsupported input format: {path} (expected .stl, .obj or .ply)")
+    try:
+        m = load_mesh(path)
+    except Exception as exc:  # trimesh raises several types for a damaged file
+        raise _CliError(f"could not read mesh {path}: {exc}") from exc
+    if len(m.faces) == 0:
+        raise _CliError(f"mesh has no triangles: {path}")
+
+
+def _check_output_path(path: str) -> None:
+    """The output must not be a directory, and its folder must exist."""
+    p = Path(path)
+    if p.is_dir():
+        raise _CliError(f"output path is a directory: {path}")
+    parent = p.parent
+    if not parent.is_dir():
+        raise _CliError(f"output directory does not exist: {parent}")
+
 def _script(kind: str, path: str, a) -> int:
     from .parametric import Unsupported
     kw = dict(tol=a.tol, cylinders=not a.no_cylinders, spheres=not a.no_spheres, cones=not a.no_cones)
@@ -34,6 +74,24 @@ def _script(kind: str, path: str, a) -> int:
 
 def _convert(a) -> int:
     from .convert import convert_file
+    try:
+        return _convert_checked(a)
+    except _CliError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except RuntimeError as exc:
+        if str(exc).startswith("STEP write"):
+            print(str(exc), file=sys.stderr)
+            return 1
+        raise
+
+
+def _convert_checked(a) -> int:
+    from .convert import convert_file
+    _check_mesh_input(a.input)
+    for out in (a.cadquery, a.openscad, a.freecad, a.output, a.report):
+        if out:
+            _check_output_path(out)
     if a.cadquery:
         rc = _script("cadquery", a.cadquery, a)
         if rc:
@@ -73,6 +131,11 @@ def _report(a) -> int:
     from .convert import convert_mesh
     from .io import load_mesh
     from .report import dumps, to_markdown
+    try:
+        _check_mesh_input(a.input)
+    except _CliError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     r = convert_mesh(load_mesh(a.input), tol=a.tol, cylinders=not a.no_cylinders,
                      spheres=not a.no_spheres, cones=not a.no_cones).report
     print(dumps(r) if a.json else to_markdown(r), end="")
