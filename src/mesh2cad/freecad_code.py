@@ -19,7 +19,8 @@ radius). Holes that do not fit stay ``hole_N_*``. A straight obround slot along 
 and the bar between them. A blind slot adds ``slot_N_depth``. A quarter-torus fillet on a vertical boss
 or hole (``boss_N_fillet``, ``boss_N_top_r`` on the free end of a straight
 cylinder boss, ``hole_N_rim_r``, ``hole_N_bot_rim_r``, ``hole_N_floor_r``).
-A free-end round on a cone frustum stays refused. Vertical corners of a Z extrusion that share one
+A free-end round on a cone frustum is that ``makeFillet`` on the circle of
+radius ``boss_N_top_d / 2``. Vertical corners of a Z extrusion that share one
 radius are ``makeFillet(outline_fillet_r, ...)`` on the edges parallel to Z.
 A drafted Z extrusion is a loft from the bottom outline to that outline
 offset inward by ``extrude_len * tan(extrude_draft)``. When that extrusion
@@ -383,6 +384,9 @@ def _render_box(feats: dict, tol: float, source: str | None) -> str:
                 f"result = result.fuse(Part.makeCone({n}_d / 2, {n}_top_d / 2, "
                 f"{n}_h, App.Vector({n}_x, {n}_y, top), App.Vector(0, 0, 1)))"
             )
+            if "top_r" in d:
+                body.append(_fc_fillet(
+                    f"{n}_x, {n}_y, top + {n}_h", f"{n}_top_d / 2", f"{n}_top_r"))
         elif "draft_deg" in d:
             body.append(
                 f"result = result.fuse(Part.makeCone({n}_d / 2, "
@@ -713,6 +717,10 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
                     f"result = result.fuse(Part.makeCone({low} / 2, {high} / 2, {n}_h, "
                     f"App.Vector({n}_x, {n}_y, {z}), App.Vector(0, 0, 1)))"
                 )
+                if "top_r" in boss:
+                    free_z = f"({z} if {n}_side < 0 else ({z}) + {n}_h)"
+                    body.append(_fc_fillet(
+                        f"{n}_x, {n}_y, {free_z}", f"{n}_top_d / 2", f"{n}_top_r"))
             else:
                 body.append(
                     f"result = result.fuse(Part.makeCylinder({n}_d / 2, {n}_h, "
@@ -724,6 +732,10 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
                 f"result = result.fuse(Part.makeCone({n}_d / 2, {n}_top_d / 2, {n}_h, "
                 f"App.Vector({n}_x, {n}_y, extrude_0 + extrude_len), App.Vector(0, 0, 1)))"
             )
+            if "top_r" in boss:
+                body.append(_fc_fillet(
+                    f"{n}_x, {n}_y, extrude_0 + extrude_len + {n}_h",
+                    f"{n}_top_d / 2", f"{n}_top_r"))
         else:
             body.append(
                 f"result = result.fuse(Part.makeCylinder({n}_d / 2, {n}_h, "
@@ -758,6 +770,8 @@ def _render_profile(feats: dict, tol: float, source: str | None) -> str:
         helpers.append(SIDE_WALL_PY)
     if profile_has_side_through_hole(feats):
         helpers.append(SIDE_FAR_PY)
+    if _needs_circle_edges(feats):
+        helpers.append(_CIRCLE_EDGES)
     return _finish(_head(source), _number_lines(numbers, lists), helpers, body)
 
 

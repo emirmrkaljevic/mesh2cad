@@ -21,10 +21,12 @@ two cylinders (``slot_N_len``, ``slot_N_w``, ``slot_N_angle``, and
 ``slot_N_depth`` when the floor is blind).
 A quarter-torus fillet on a vertical boss or hole is a revolved
 square-minus-quarter-circle: ``boss_N_fillet`` added at the base of a boss,
-``boss_N_top_r`` cut from the free end of a straight cylinder boss,
+``boss_N_top_r`` cut from the free end of a straight cylinder boss or a
+cone frustum,
 ``hole_N_rim_r`` and ``hole_N_bot_rim_r`` cut from a hole rim, and
-``hole_N_floor_r`` added back where a blind floor meets the wall. A free-end
-round on a cone frustum stays refused. A straight
+``hole_N_floor_r`` added back where a blind floor meets the wall. On a
+frustum the revolved profile is the corner between the cone and the end
+plane, not a square. A straight
 extrusion is ``linear_extrude`` of ``polygon(outline)``. A drafted Z extrusion
 is a polyhedron between that outline and the same outline offset inward by
 ``extrude_len * tan(extrude_draft)``. Vertical corners of
@@ -232,7 +234,10 @@ def _customizer_range(name: str, value: float, by_name: dict[str, float]) -> str
     boss_top = _indexed(name, "boss_", "_top_r")
     if boss_top:
         height = by_name.get(f"boss_{boss_top}_h", value)
-        radius = by_name.get(f"boss_{boss_top}_d", value * 2.0) / 2.0
+        free = by_name.get(f"boss_{boss_top}_top_d")
+        if free is None:
+            free = by_name.get(f"boss_{boss_top}_d", value * 2.0)
+        radius = free / 2.0
         cap = min(height, radius)
         base = by_name.get(f"boss_{boss_top}_fillet")
         if base is not None:
@@ -420,13 +425,70 @@ def _solids(feats: dict, tol: float) -> list[str]:
     return solids
 
 
+def frustum_top_round_scad(name: str, z_free: str, material_below: bool,
+                           z_center: str | None = None, flip_expr: str | None = None) -> str:
+    """OpenSCAD cutter for a round tangent to a frustum and its free end.
+
+    ``z_free`` is the sharp free-end plane. ``material_below`` is true when
+    the boss grows toward +Z and the round sits under that plane. The profile
+    is the corner outside the tangent arc, revolved about Z. A straight
+    cylinder is the same profile with a vertical wall.
+    """
+    n = name
+    # sin and cos of the wall angle from the axis. Positive sin means the
+    # free end is the narrower one.
+    drop = f"({n}_d / 2 - {n}_top_d / 2)"
+    hyp = f"sqrt({drop} * {drop} + {n}_h * {n}_h)"
+    sina = f"({drop} / {hyp})"
+    cosa = f"({n}_h / {hyp})"
+    k = f"((1 - {sina}) / {cosa})"
+    pad = f"({n}_top_r + 0.02)"
+    profile = (
+        f"translate([{n}_top_d / 2 - {n}_top_r * {k}, 0])\n"
+        f"  difference() {{\n"
+        f"    polygon([\n"
+        f"      [0, 0],\n"
+        f"      [0, {pad}],\n"
+        f"      [{pad} * {k}, {pad}],\n"
+        f"      [{pad} * {cosa}, {pad} * {sina}]\n"
+        f"    ]);\n"
+        f"    circle(r={n}_top_r);\n"
+        f"  }}"
+    )
+    if z_center is None:
+        z_center = f"{z_free} - {n}_top_r" if material_below else f"{z_free} + {n}_top_r"
+    if flip_expr is not None:
+        return (
+            f"translate([{n}_x, {n}_y, {z_center}])\n"
+            f"  rotate({flip_expr})\n"
+            f"    rotate_extrude() // round on the free end of the boss\n"
+            + _indent(profile, 3)
+        )
+    if material_below:
+        return (
+            f"translate([{n}_x, {n}_y, {z_center}])\n"
+            f"  rotate_extrude() // round on the free end of the boss\n"
+            + _indent(profile, 2)
+        )
+    return (
+        f"translate([{n}_x, {n}_y, {z_center}])\n"
+        f"  rotate([180, 0, 0])\n"
+        f"    rotate_extrude() // round on the free end of the boss\n"
+        + _indent(profile, 3)
+    )
+
+
 def _boss_top_rounds(feats: dict) -> list[str]:
-    """Material a free-end round removes from a straight cylinder boss."""
+    """Material a free-end round removes from a Z boss."""
     cuts = []
     for i, d in enumerate(feats["bosses"], 1):
         if "top_r" not in d or d.get("axis", "Z") != "Z":
             continue
         n = f"boss_{i}"
+        if "top_d" in d:
+            # A box boss stands on the top face, so the round is under the free end.
+            cuts.append(frustum_top_round_scad(n, f"top + {n}_h", True))
+            continue
         cuts.append(
             f"translate([{n}_x, {n}_y, top + {n}_h - {n}_top_r])\n"
             f"  rotate_extrude() // round on the free end of the boss\n"
@@ -903,6 +965,16 @@ def _profile_model(feats: dict) -> list[str]:
                     f"translate([{n}_x, {n}_y, {z}])\n"
                     f"  cylinder(h={n}_h, d1={low}, d2={high});"
                 )
+                if "top_r" in boss:
+                    # side < 0 keeps the round on the low free end. side > 0
+                    # moves the boss, and the round, onto the top face.
+                    z_center = (
+                        f"({n}_side < 0 ? extrude_0 + {n}_side * {n}_h + {n}_top_r"
+                        f" : extrude_0 + extrude_len + {n}_h - {n}_top_r)"
+                    )
+                    holes.append(frustum_top_round_scad(
+                        n, "0", True, z_center=z_center,
+                        flip_expr=f"{n}_side < 0 ? [180, 0, 0] : [0, 0, 0]"))
             else:
                 bosses.append(
                     f"translate([{n}_x, {n}_y, {z}])\n"
@@ -914,6 +986,9 @@ def _profile_model(feats: dict) -> list[str]:
                 f"translate([{n}_x, {n}_y, extrude_0 + extrude_len])\n"
                 f"  cylinder(h={n}_h, d1={n}_d, d2={n}_top_d);"
             )
+            if "top_r" in boss:
+                holes.append(frustum_top_round_scad(
+                    n, f"extrude_0 + extrude_len + {n}_h", True))
         else:
             bosses.append(
                 f"translate([{n}_x, {n}_y, extrude_0 + extrude_len])\n"
