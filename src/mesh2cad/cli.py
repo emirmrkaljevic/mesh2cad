@@ -49,6 +49,23 @@ def _check_output_path(path: str) -> None:
     if not parent.is_dir():
         raise _CliError(f"output directory does not exist: {parent}")
 
+
+def _same_file(a: str, b: str) -> bool:
+    try:
+        pa, pb = Path(a), Path(b)
+        if pa.exists() and pb.exists():
+            return pa.samefile(pb)
+        return pa.resolve() == pb.resolve()
+    except OSError:
+        return False
+
+
+def _check_not_input(out: str, src: str) -> None:
+    """An output must not replace the input mesh."""
+    if _same_file(out, src):
+        raise _CliError(f"output path is the input mesh: {out}. Nothing was written.")
+
+
 def _script(kind: str, path: str, a) -> int:
     from .parametric import Unsupported
     kw = dict(tol=a.tol, cylinders=not a.no_cylinders, spheres=not a.no_spheres, cones=not a.no_cones)
@@ -101,6 +118,7 @@ def _convert_checked(a) -> int:
     for out in (a.cadquery, a.openscad, a.freecad, a.output, a.report):
         if out:
             _check_output_path(out)
+            _check_not_input(out, a.input)
     if a.cadquery:
         rc = _script("cadquery", a.cadquery, a)
         if rc:

@@ -324,3 +324,21 @@ def test_library_rejects_bad_tol():
     for bad in (-0.5, 0.0, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="tolerance must be a positive number"):
             convert_mesh(to_mesh(cube()), tol=bad)
+
+
+def test_cli_refuses_to_overwrite_the_input_mesh(tmp_path, capsys):
+    stl = _cube_stl(tmp_path)
+    before = stl.read_bytes()
+    for flag in ("-o", "--report", "--cadquery", "--openscad", "--freecad"):
+        assert main(["convert", str(stl), flag, str(stl)]) == 1
+        err = capsys.readouterr().err
+        assert "output path is the input mesh" in err and "Traceback" not in err
+        assert stl.read_bytes() == before
+    # a different spelling of the same file
+    assert main(["convert", str(stl), "-o", str(tmp_path / "." / "cube.stl")]) == 1
+    assert "output path is the input mesh" in capsys.readouterr().err
+    link = tmp_path / "link.stl"
+    link.symlink_to(stl)
+    assert main(["convert", str(stl), "-o", str(link)]) == 1
+    assert "output path is the input mesh" in capsys.readouterr().err
+    assert stl.read_bytes() == before
