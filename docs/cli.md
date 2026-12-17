@@ -66,7 +66,7 @@ mesh2cad edit bracket.py --set hole_1_d=8 --set base_x=+2 --in-place -o bracket.
 
 `--set` is required and can be repeated. `hole_1_d=8` sets that value. `base_x=+2` adds 2 mm, and `base_x=-1` subtracts 1 mm. A leading `+` or `-` is always a delta, so it is not how you type an absolute negative. Move a value that is already negative by a delta from its current value.
 
-`--in-place` rewrites the script. `--output-script new.py` writes a copy. Pass only one of those two. With neither, the script on disk stays as it is. `-o` / `--output` writes the solid. CadQuery and FreeCAD write `.step` or `.stl`. OpenSCAD writes `.stl`.
+`--in-place` rewrites the script. `--output-script new.py` writes a copy. Pass only one of those two. `--output-script` refuses a `.stl`, `.obj`, `.ply`, `.step` or `.stp` path, so a mesh or STEP file is not replaced by script text. With neither, the script on disk stays as it is. `-o` / `--output` writes the solid. CadQuery and FreeCAD write `.step` or `.stl`. OpenSCAD writes `.stl`.
 
 The command prints volume and the bounding box before and after, and whether the result is one valid solid. `--json` prints that report as JSON instead. An unknown name, a hole that does not fit the wall, or a render that is not one valid solid is refused. Nothing is written in those cases, and the command exits with code 2. The full list of those limits is in [Parameters](parameters.md).
 

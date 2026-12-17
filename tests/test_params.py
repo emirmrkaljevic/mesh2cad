@@ -686,3 +686,22 @@ def test_edit_bad_output_locations_are_plain_errors(tmp_path, capsys):
     assert main(["edit", str(script), "--set", "base_x=+1",
                  "--output-script", str(tmp_path / "new" / "deep" / "p.py")]) == 0
     assert (tmp_path / "new" / "deep" / "p.py").is_file()
+
+
+def test_edit_output_script_does_not_replace_a_mesh_or_step(tmp_path, capsys):
+    stl = _mesh(tmp_path, cube, "cube")
+    script = _script(tmp_path, stl, "cadquery")
+    before = Path(stl).read_bytes()
+    step = tmp_path / "cube.step"
+    step.write_text("ISO-10303-21;")
+    for target, suffix in ((stl, ".stl"), (step, ".step"), (tmp_path / "X.STP", ".stp")):
+        assert main(["edit", str(script), "--set", "base_x=+1", "--output-script", str(target)]) == 2
+        err = capsys.readouterr().err
+        assert f"--output-script writes a script, not a {suffix} file" in err
+    assert Path(stl).read_bytes() == before
+    assert step.read_text() == "ISO-10303-21;"
+    assert not (tmp_path / "X.STP").exists()
+    for name in ("copy.py", "copy.scad", "copy.FCMacro", "copy"):
+        assert main(["edit", str(script), "--set", "base_x=+1",
+                     "--output-script", str(tmp_path / name)]) == 0
+        assert (tmp_path / name).is_file()

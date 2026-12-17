@@ -151,6 +151,7 @@ def edit_script(path: str, changes: dict, output_path: str | None = None, *,
         _check_writable_location(output_path, "output")
     if output_script is not None and not in_place:
         _check_writable_location(output_script, "output script")
+        _check_script_suffix(output_script)
     dest = output_path
     if dest is None and default_render and _backend_available(backend):
         dest = str(_default_render_path(path, backend))
@@ -1674,6 +1675,18 @@ def _check_writable_location(path: str, what: str) -> None:
             if not parent.is_dir():
                 raise ParamError(f"{what} folder is a file: {parent}. Nothing was written.")
             break
+
+
+_SOLID_SUFFIXES = (".stl", ".obj", ".ply", ".step", ".stp")
+
+
+def _check_script_suffix(path: str) -> None:
+    """--output-script writes source text, so it must not replace a mesh or STEP file."""
+    suffix = Path(path).suffix.lower()
+    if suffix in _SOLID_SUFFIXES:
+        raise ParamError(
+            f"--output-script writes a script, not a {suffix} file: {path}. Nothing was written."
+        )
 
 
 def _script_destination(path: str, in_place: bool, output_script: str | None) -> Path | None:
