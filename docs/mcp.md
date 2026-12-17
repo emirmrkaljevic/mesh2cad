@@ -15,6 +15,8 @@ Claude Desktop, Cursor, and any other client that starts a local command can use
 
 `spheres` and `cones` default on for the tools that take them. The same fits are what the [command line](cli.md) runs.
 
+A missing or unreadable mesh, a file that is not .stl, .obj or .ply, a `tol` that is not a positive number, an `output_path` whose folder does not exist, and an `output_path` that is the input mesh come back under `error` (`report` returns text starting with `error:`). Nothing is written in those cases.
+
 ## convert
 
 `convert(input_path, output_path?, tol?, cylinders?, spheres?, cones?)`

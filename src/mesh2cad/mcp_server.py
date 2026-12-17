@@ -14,6 +14,23 @@ except ImportError:  # mcp 1.x
 mcp = _Server("mesh2cad")
 
 
+def _bad_input(input_path: str, tol: float | None = None, output_path: str | None = None) -> str | None:
+    """Plain message for a missing or damaged mesh, a bad tolerance, or an
+    output path that cannot be written, so a tool returns an error instead of
+    raising a traceback at the agent."""
+    from .cli import _check_mesh_input, _check_not_input, _check_output_path, _CliError
+    from .convert import check_tol
+    try:
+        check_tol(tol)
+        _check_mesh_input(input_path)
+        if output_path is not None:
+            _check_output_path(output_path)
+            _check_not_input(output_path, input_path)
+    except (_CliError, ValueError) as exc:
+        return str(exc)
+    return None
+
+
 @mcp.tool()
 def convert(input_path: str, output_path: str | None = None, tol: float | None = None,
             cylinders: bool = True, spheres: bool = True, cones: bool = True) -> dict:
@@ -30,6 +47,8 @@ def convert(input_path: str, output_path: str | None = None, tol: float | None =
     """
     from .convert import convert_file
     out = output_path or str(Path(input_path).with_suffix(".step"))
+    if (err := _bad_input(input_path, tol, out)):
+        return {"error": err}
     r = convert_file(input_path, out, tol=tol, cylinders=cylinders, spheres=spheres, cones=cones).report
     return {"output_path": out, **r}
 
@@ -40,6 +59,8 @@ def analyze(input_path: str, tol: float | None = None, cylinders: bool = True,
     """Segment a mesh and report detected surfaces without writing STEP."""
     from .convert import convert_mesh
     from .io import load_mesh
+    if (err := _bad_input(input_path, tol)):
+        return {"error": err}
     r = convert_mesh(load_mesh(input_path), tol=tol, cylinders=cylinders, spheres=spheres, cones=cones).report
     return {"regions": r["regions"], "area_fraction": r["area_fraction"],
             "method": r["method"], "input": r["input"]}
@@ -52,6 +73,8 @@ def report(input_path: str, tol: float | None = None, cylinders: bool = True,
     from .convert import convert_mesh
     from .io import load_mesh
     from .report import to_markdown
+    if (err := _bad_input(input_path, tol)):
+        return f"error: {err}"
     return to_markdown(convert_mesh(load_mesh(input_path), tol=tol, cylinders=cylinders,
                                     spheres=spheres, cones=cones).report)
 
@@ -94,6 +117,8 @@ def to_cadquery(input_path: str, output_path: str | None = None, tol: float | No
     from .parametric import Unsupported
     from .convert import cadquery_file
     out = output_path or str(Path(input_path).with_suffix(".py"))
+    if (err := _bad_input(input_path, tol, out)):
+        return {"error": err}
     try:
         return cadquery_file(input_path, out, tol=tol)
     except Unsupported as e:
@@ -127,6 +152,8 @@ def to_openscad(input_path: str, output_path: str | None = None, tol: float | No
     from .convert import openscad_file
     from .parametric import Unsupported
     out = output_path or str(Path(input_path).with_suffix(".scad"))
+    if (err := _bad_input(input_path, tol, out)):
+        return {"error": err}
     try:
         return openscad_file(input_path, out, tol=tol)
     except Unsupported as e:
@@ -163,6 +190,8 @@ def to_freecad(input_path: str, output_path: str | None = None, tol: float | Non
     from .convert import freecad_file
     from .parametric import Unsupported
     out = output_path or str(Path(input_path).with_suffix(".FCMacro"))
+    if (err := _bad_input(input_path, tol, out)):
+        return {"error": err}
     try:
         return freecad_file(input_path, out, tol=tol)
     except Unsupported as e:

@@ -22,3 +22,42 @@ def test_mcp_tools(tmp_path):
         data = json.loads(content[0].text)
     assert data["output"]["faces"] == {"plane": 6}
     assert (tmp_path / "c.step").exists()
+
+
+def _call(name, args):
+    res = asyncio.run(mcp.call_tool(name, args))
+    if isinstance(res, tuple):
+        res = res[0]
+    data = getattr(res, "structured_content", None) or getattr(res, "structuredContent", None)
+    if data and "result" in data and len(data) == 1:
+        data = data["result"]
+    if not data:
+        text = getattr(res, "content", res)[0].text
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = text
+    return data
+
+
+@pytest.mark.parametrize("tool", ["convert", "analyze", "to_cadquery", "to_openscad", "to_freecad"])
+def test_mcp_bad_input_returns_error(tmp_path, tool):
+    missing = _call(tool, {"input_path": str(tmp_path / "nope.stl")})
+    assert "input file not found" in missing["error"]
+    bad = tmp_path / "bad.stl"
+    bad.write_bytes(b"not a mesh")
+    assert "error" in _call(tool, {"input_path": str(bad)})
+    stl = tmp_path / "c.stl"
+    to_mesh(cube()).export(stl)
+    assert "tolerance must be a positive number" in _call(tool, {"input_path": str(stl), "tol": -1})["error"]
+
+
+def test_mcp_report_and_output_errors(tmp_path):
+    stl = tmp_path / "c.stl"
+    to_mesh(cube()).export(stl)
+    assert str(_call("report", {"input_path": str(tmp_path / "x.stl")})).startswith("error: input file not found")
+    same = _call("convert", {"input_path": str(stl), "output_path": str(stl)})
+    assert "is the input mesh" in same["error"]
+    assert stl.stat().st_size > 100
+    nodir = _call("to_openscad", {"input_path": str(stl), "output_path": str(tmp_path / "no" / "c.scad")})
+    assert "output directory does not exist" in nodir["error"]
