@@ -293,3 +293,34 @@ def test_cli_good_paths_still_write(tmp_path):
                  "--report", str(tmp_path / "r.md")]) == 0
     assert (tmp_path / "o.step").stat().st_size > 0
     assert (tmp_path / "r.md").stat().st_size > 0
+
+
+@pytest.mark.parametrize("tol", ["-1", "0", "nan", "inf"])
+def test_cli_bad_tol_is_a_plain_error(tmp_path, capsys, tol):
+    stl = _cube_stl(tmp_path)
+    out = tmp_path / "o.step"
+    assert main(["convert", str(stl), "--tol", tol, "-o", str(out)]) == 1
+    err = capsys.readouterr().err
+    assert "tolerance must be a positive number" in err and "Traceback" not in err
+    assert not out.exists()
+    assert main(["report", str(stl), "--tol", tol]) == 1
+    assert "tolerance must be a positive number" in capsys.readouterr().err
+    script = tmp_path / "o.py"
+    assert main(["convert", str(stl), "--tol", tol, "--cadquery", str(script)]) == 1
+    assert "tolerance must be a positive number" in capsys.readouterr().err
+    assert not script.exists()
+
+
+def test_positive_tol_still_converts(tmp_path):
+    stl = _cube_stl(tmp_path)
+    assert main(["convert", str(stl), "--tol", "0.01", "-o", str(tmp_path / "o.step")]) == 0
+    assert (tmp_path / "o.step").stat().st_size > 0
+
+
+def test_library_rejects_bad_tol():
+    from mesh2cad.convert import check_tol
+    check_tol(None)
+    check_tol(0.1)
+    for bad in (-0.5, 0.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="tolerance must be a positive number"):
+            convert_mesh(to_mesh(cube()), tol=bad)

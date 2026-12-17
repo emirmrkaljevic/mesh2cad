@@ -1,6 +1,7 @@
 """High-level pipeline."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import trimesh
@@ -58,9 +59,23 @@ def _accept_fallback(shape, mesh: trimesh.Trimesh, tol: float, *, check_deviatio
     return shape
 
 
+def check_tol(tol: float | None) -> None:
+    """An explicit fit tolerance must be a positive, finite number.
+
+    A negative value used to end in a KeyError while snapping vertices, and
+    zero, NaN or infinity silently produced a faceted fallback instead of a fit.
+    """
+    if tol is None:
+        return
+    t = float(tol)
+    if not math.isfinite(t) or t <= 0.0:
+        raise ValueError(f"tolerance must be a positive number, got {tol}")
+
+
 def convert_mesh(m: trimesh.Trimesh, tol: float | None = None, cylinders: bool = True,
                  spheres: bool = True, cones: bool = True, angle_deg: float = 20.0, ref: trimesh.Trimesh | None = None,
                  with_report: bool = True) -> Result:
+    check_tol(tol)
     m = clean(m)
     seg = dict(angle_deg=angle_deg, cylinders=cylinders, spheres=spheres, cones=cones)
     # without an explicit tol, also try tighter fits before falling back: small
@@ -175,6 +190,7 @@ def _parametric_script(src: str, emit, tol: float | None, **kw):
     from pathlib import Path
 
     from .parametric import Unsupported
+    check_tol(tol)
     m = clean(load_mesh(src))
     # without an explicit tol, also try tighter fits: small cones and holes on
     # clean meshes are often lost at the default 0.1% of the bbox diagonal

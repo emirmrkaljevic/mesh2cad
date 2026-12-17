@@ -72,9 +72,18 @@ def _script(kind: str, path: str, a) -> int:
     return 0
 
 
+def _check_tol(a) -> None:
+    from .convert import check_tol
+    try:
+        check_tol(a.tol)
+    except ValueError as exc:
+        raise _CliError(str(exc)) from exc
+
+
 def _convert(a) -> int:
     from .convert import convert_file
     try:
+        _check_tol(a)
         return _convert_checked(a)
     except _CliError as exc:
         print(str(exc), file=sys.stderr)
@@ -132,6 +141,7 @@ def _report(a) -> int:
     from .io import load_mesh
     from .report import dumps, to_markdown
     try:
+        _check_tol(a)
         _check_mesh_input(a.input)
     except _CliError as exc:
         print(str(exc), file=sys.stderr)

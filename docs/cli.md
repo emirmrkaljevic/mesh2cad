@@ -17,7 +17,7 @@ A STEP file on its own is `mesh2cad convert part.stl -o part.step`. Add `--repor
 
 If the part is outside what a script can express, or the rebuilt solid misses the check, the script is not written and the command exits with code 2. The reason is printed. The same convert can write `.scad` and `.FCMacro`.
 
-`convert` and `report` exit with code 1 and one line on stderr when the input is missing, is a directory, is not STL, OBJ or PLY, or has no triangles, and when an output path is a directory or its folder does not exist. The output paths are checked before anything is converted, so a bad path leaves no file behind. `convert` also exits with code 1 when the STEP write is refused, for example for an open mesh that is not a solid.
+`convert` and `report` exit with code 1 and one line on stderr when the input is missing, is a directory, is not STL, OBJ or PLY, or has no triangles, and when an output path is a directory or its folder does not exist. The output paths are checked before anything is converted, so a bad path leaves no file behind. `convert` also exits with code 1 when the STEP write is refused, for example for an open mesh that is not a solid. A `--tol` that is zero, negative, NaN or infinity is refused the same way, before anything is converted.
 
 Input meshes are STL, OBJ, or PLY. Open the STEP file in FreeCAD, Fusion, Onshape, or any other CAD tool. When the fit is exact, the faces are planes, cylinders, and fillets you can select and dimension. `report.md` says how close the result is to the mesh. When a fit is bad, STEP output falls back to a faceted solid instead of guessing.
 
