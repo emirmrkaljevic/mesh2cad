@@ -308,6 +308,25 @@ def test_params_lists_kind_and_edit_is_local(tmp_path, capsys):
     assert all(_blank_value(a) == _blank_value(b) for a, b in diffs)
 
 
+def test_params_and_edit_print_json(tmp_path, capsys):
+    mesh = _mesh(tmp_path, plate_with_hole, "plate")
+    script = _script(tmp_path, mesh, "cadquery")
+    assert main(["params", str(script), "--json"]) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert info["backend"] == "cadquery"
+    rows = {p["name"]: p for p in info["parameters"]}
+    assert rows["hole_1_d"]["kind"] == "diameter" and rows["hole_1_d"]["unit"] == "mm"
+    assert rows["hole_1_d"]["value"] == 10.0
+    edited = tmp_path / "edited.py"
+    assert main(["edit", str(script), "--set", "hole_1_d=12",
+                 "--output-script", str(edited), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    change = {c["name"]: c for c in report["changes"]}["hole_1_d"]
+    assert change["old"] == 10.0 and change["new"] == 12.0
+    assert report["rendered"] is True
+    assert report["after"]["volume"] < report["before"]["volume"]
+
+
 def test_relative_base_changes_bbox(tmp_path):
     mesh = _mesh(tmp_path, cube, "cube")
     script = _script(tmp_path, mesh, "cadquery")

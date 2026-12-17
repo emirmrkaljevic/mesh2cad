@@ -149,7 +149,10 @@ def _params(a) -> int:
     except ParamError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    print(format_parameters(info), end="")
+    if a.json:
+        print(json.dumps(info, indent=2))
+    else:
+        print(format_parameters(info), end="")
     return 0
 
 
@@ -192,7 +195,10 @@ def _edit(a) -> int:
     except (ParamError, GeometryError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    print(format_report(info), end="")
+    if a.json:
+        print(json.dumps(info, indent=2, default=str))
+    else:
+        print(format_report(info), end="")
     return 0
 
 
@@ -241,6 +247,7 @@ def main(argv=None) -> int:
     r.set_defaults(fn=_report)
     p = sub.add_parser("params", help="list editable parameters in a script mesh2cad generated")
     p.add_argument("script", help="CadQuery .py, OpenSCAD .scad, or FreeCAD .FCMacro")
+    p.add_argument("--json", action="store_true", help="print the parameters as JSON")
     p.set_defaults(fn=_params)
     e = sub.add_parser("edit", help="change parameters in a generated script and re-render it")
     e.add_argument("script", help="CadQuery .py, OpenSCAD .scad, or FreeCAD .FCMacro")
@@ -249,6 +256,7 @@ def main(argv=None) -> int:
     e.add_argument("-o", "--output", help="write the re-rendered solid (.step or .stl)")
     e.add_argument("--in-place", action="store_true", help="rewrite this script")
     e.add_argument("--output-script", metavar="PATH", help="write the edited script to PATH")
+    e.add_argument("--json", action="store_true", help="print the edit report as JSON")
     e.set_defaults(fn=_edit)
     mm = sub.add_parser("mcp", help="run the MCP server (stdio) for AI agents")
     mm.set_defaults(fn=_mcp)

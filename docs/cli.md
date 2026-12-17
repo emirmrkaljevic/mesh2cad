@@ -56,7 +56,7 @@ This runs the same fit and prints the fidelity report. It does not write STEP. `
 mesh2cad params bracket.py
 ```
 
-Lists every named value in a CadQuery `.py`, an OpenSCAD `.scad`, or a FreeCAD `.FCMacro` that mesh2cad wrote: name, current value, kind, and unit when one is known. A hand-written script is refused, and the command exits with code 2. Kinds, units, and the names are in [Parameters](parameters.md).
+Lists every named value in a CadQuery `.py`, an OpenSCAD `.scad`, or a FreeCAD `.FCMacro` that mesh2cad wrote: name, current value, kind, and unit when one is known. A hand-written script is refused, and the command exits with code 2. Kinds, units, and the names are in [Parameters](parameters.md). `--json` prints the same list as JSON (`script_path`, `backend`, and one object per parameter), which is easier to read from another program.
 
 ## edit
 
@@ -68,7 +68,7 @@ mesh2cad edit bracket.py --set hole_1_d=8 --set base_x=+2 --in-place -o bracket.
 
 `--in-place` rewrites the script. `--output-script new.py` writes a copy. Pass only one of those two. With neither, the script on disk stays as it is. `-o` / `--output` writes the solid. CadQuery and FreeCAD write `.step` or `.stl`. OpenSCAD writes `.stl`.
 
-The command prints volume and the bounding box before and after, and whether the result is one valid solid. An unknown name, a hole that does not fit the wall, or a render that is not one valid solid is refused. Nothing is written in those cases, and the command exits with code 2. The full list of those limits is in [Parameters](parameters.md).
+The command prints volume and the bounding box before and after, and whether the result is one valid solid. `--json` prints that report as JSON instead. An unknown name, a hole that does not fit the wall, or a render that is not one valid solid is refused. Nothing is written in those cases, and the command exits with code 2. The full list of those limits is in [Parameters](parameters.md).
 
 CadQuery runs in-process (`pip install "mesh2cad[cadquery]"`). OpenSCAD and FreeCAD use the `openscad` and `freecadcmd` programs on `PATH`. If the program is missing, the script can still be rewritten and the command says the solid was not rendered. `-o` in that case writes nothing.
 
