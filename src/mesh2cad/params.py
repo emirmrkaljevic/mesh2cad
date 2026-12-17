@@ -147,6 +147,10 @@ def edit_script(path: str, changes: dict, output_path: str | None = None, *,
     _check_geometry(script, resolved)
     new_text = _rewrite(script, resolved)
     backend = script.backend
+    if output_path is not None:
+        _check_writable_location(output_path, "output")
+    if output_script is not None and not in_place:
+        _check_writable_location(output_script, "output script")
     dest = output_path
     if dest is None and default_render and _backend_available(backend):
         dest = str(_default_render_path(path, backend))
@@ -1654,6 +1658,22 @@ def _export_kind(backend: str, dest: str | None) -> str | None:
     if suffix in (".step", ".stp"):
         return "step"
     return None
+
+
+def _check_writable_location(path: str, what: str) -> None:
+    """Refuse an output whose parent is a file, or that is a directory itself.
+
+    Without this the write ended in a FileExistsError or IsADirectoryError
+    traceback after the edit had already been rendered.
+    """
+    p = Path(path)
+    if p.is_dir():
+        raise ParamError(f"{what} is a directory: {path}. Nothing was written.")
+    for parent in p.parents:
+        if parent.exists():
+            if not parent.is_dir():
+                raise ParamError(f"{what} folder is a file: {parent}. Nothing was written.")
+            break
 
 
 def _script_destination(path: str, in_place: bool, output_script: str | None) -> Path | None:

@@ -661,3 +661,28 @@ def test_mcp_list_and_edit(tmp_path):
     refused = edit_params(str(script), {"hole_1_d": 80})
     assert "larger than the wall" in refused["error"]
     assert script.read_text(encoding="utf-8") == untouched
+
+
+def test_edit_bad_output_locations_are_plain_errors(tmp_path, capsys):
+    stl = _mesh(tmp_path, cube, "cube")
+    script = _script(tmp_path, stl, "cadquery")
+    before = Path(script).read_text()
+    blocker = tmp_path / "blocker.step"
+    blocker.write_text("not a folder")
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    cases = [
+        (["--output-script", str(blocker / "p.py")], "output script folder is a file"),
+        (["-o", str(blocker / "o.step")], "output folder is a file"),
+        (["--output-script", str(folder)], "output script is a directory"),
+    ]
+    for extra, message in cases:
+        assert main(["edit", str(script), "--set", "base_x=+1", *extra]) == 2
+        err = capsys.readouterr().err
+        assert message in err and "Traceback" not in err
+        assert Path(script).read_text() == before
+    assert blocker.read_text() == "not a folder"
+    # missing folders are still created
+    assert main(["edit", str(script), "--set", "base_x=+1",
+                 "--output-script", str(tmp_path / "new" / "deep" / "p.py")]) == 0
+    assert (tmp_path / "new" / "deep" / "p.py").is_file()
