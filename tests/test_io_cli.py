@@ -378,3 +378,21 @@ def test_cli_script_writers_refuse_mesh_or_step_paths(tmp_path, capsys):
     assert step.read_text() == "ISO-10303-21;"
     assert not (tmp_path / "out.stl").exists()
     assert not (tmp_path / "out.STP").exists()
+
+
+def test_convert_json_stdout_is_plain_json(tmp_path, capsys):
+    stl = _cube_stl(tmp_path)
+    assert main(["convert", str(stl), "-o", str(tmp_path / "cube.step"), "--json"]) == 0
+    out = capsys.readouterr()
+    report = json.loads(out.out)
+    assert report["output"]["faces"] == {"plane": 6}
+    assert "Statistics on Transfer" not in out.out
+    assert "Statistics on Transfer" not in out.err
+
+
+def test_convert_prints_no_step_transfer_banner(tmp_path, capsys):
+    stl = _cube_stl(tmp_path)
+    assert main(["convert", str(stl), "-o", str(tmp_path / "cube.step")]) == 0
+    out = capsys.readouterr()
+    assert out.out.startswith("wrote ")
+    assert "Statistics on Transfer" not in out.err

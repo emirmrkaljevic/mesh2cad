@@ -259,10 +259,22 @@ def orient_solid(shape: TopoDS_Shape):
     return None
 
 
+def _quiet_occt_console() -> None:
+    """Stop OCCT from printing its STEP transfer statistics.
+
+    The writer prints a banner to stdout and stderr on every write. That
+    broke ``convert --json`` output and put plain text on the MCP stdio
+    stream, which carries JSON-RPC.
+    """
+    from OCP.Message import Message, Message_PrinterOStream
+    Message.DefaultMessenger_s().RemovePrinters(Message_PrinterOStream.get_type_descriptor_s())
+
+
 def write_step(shape: TopoDS_Shape, path: str) -> None:
     oriented = orient_solid(shape)
     if oriented is None:
         raise RuntimeError(f"STEP write refused: solid is not positively oriented ({path})")
+    _quiet_occt_console()
     w = STEPControl_Writer()
     w.Transfer(oriented, STEPControl_AsIs)
     if w.Write(str(path)) != IFSelect_RetDone:

@@ -97,3 +97,13 @@ def test_mcp_script_writers_refuse_mesh_or_step_paths(tmp_path, tool):
     err2 = _call(tool, {"input_path": str(stl), "output_path": str(tmp_path / "out.stl")})
     assert "script output cannot be a .stl file" in err2["error"]
     assert not (tmp_path / "out.stl").exists()
+
+
+def test_mcp_convert_writes_step_without_console_banner(tmp_path, capsys):
+    stl = tmp_path / "c.stl"
+    to_mesh(cube()).export(stl)
+    data = _call("convert", {"input_path": str(stl)})
+    assert data["output"]["faces"] == {"plane": 6}
+    out = capsys.readouterr()
+    assert "Statistics on Transfer" not in out.out
+    assert "Statistics on Transfer" not in out.err
