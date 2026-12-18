@@ -15,6 +15,7 @@ class _CliError(Exception):
 
 
 _MESH_SUFFIXES = (".stl", ".obj", ".ply")
+_SOLID_SUFFIXES = (".stl", ".obj", ".ply", ".step", ".stp")
 
 
 def _check_mesh_input(path: str) -> None:
@@ -64,6 +65,13 @@ def _check_not_input(out: str, src: str) -> None:
     """An output must not replace the input mesh."""
     if _same_file(out, src):
         raise _CliError(f"output path is the input mesh: {out}. Nothing was written.")
+
+
+def _check_script_output_path(path: str) -> None:
+    """Script writers output source text, so they must not overwrite a mesh or STEP file."""
+    suffix = Path(path).suffix.lower()
+    if suffix in _SOLID_SUFFIXES:
+        raise _CliError(f"script output cannot be a {suffix} file: {path}. Nothing was written.")
 
 
 def _check_distinct_outputs(paths: list[str]) -> None:
@@ -131,6 +139,9 @@ def _convert_checked(a) -> int:
     for out in outputs:
         _check_output_path(out)
         _check_not_input(out, a.input)
+    for out in (a.cadquery, a.openscad, a.freecad):
+        if out:
+            _check_script_output_path(out)
     _check_distinct_outputs(outputs)
     if a.cadquery:
         rc = _script("cadquery", a.cadquery, a)

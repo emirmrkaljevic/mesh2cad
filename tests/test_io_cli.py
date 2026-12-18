@@ -364,3 +364,17 @@ def test_cli_checks_default_step_path_and_duplicate_outputs(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "two outputs point to the same file" in err and "Traceback" not in err
     assert not script.exists()
+
+
+def test_cli_script_writers_refuse_mesh_or_step_paths(tmp_path, capsys):
+    stl = _cube_stl(tmp_path)
+    step = tmp_path / "keep.step"
+    step.write_text("ISO-10303-21;")
+    for flag in ("--cadquery", "--openscad", "--freecad"):
+        for target, suffix in ((step, ".step"), (tmp_path / "out.stl", ".stl"), (tmp_path / "out.STP", ".stp")):
+            assert main(["convert", str(stl), flag, str(target)]) == 1
+            err = capsys.readouterr().err
+            assert f"script output cannot be a {suffix} file" in err and "Traceback" not in err
+    assert step.read_text() == "ISO-10303-21;"
+    assert not (tmp_path / "out.stl").exists()
+    assert not (tmp_path / "out.STP").exists()

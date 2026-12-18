@@ -14,11 +14,15 @@ except ImportError:  # mcp 1.x
 mcp = _Server("mesh2cad")
 
 
-def _bad_input(input_path: str, tol: float | None = None, output_path: str | None = None) -> str | None:
+def _bad_input(input_path: str, tol: float | None = None, output_path: str | None = None, *,
+               script_output: bool = False) -> str | None:
     """Plain message for a missing or damaged mesh, a bad tolerance, or an
     output path that cannot be written, so a tool returns an error instead of
     raising a traceback at the agent."""
-    from .cli import _check_mesh_input, _check_not_input, _check_output_path, _CliError
+    from .cli import (
+        _check_mesh_input, _check_not_input, _check_output_path,
+        _check_script_output_path, _CliError,
+    )
     from .convert import check_tol
     try:
         check_tol(tol)
@@ -26,6 +30,8 @@ def _bad_input(input_path: str, tol: float | None = None, output_path: str | Non
         if output_path is not None:
             _check_output_path(output_path)
             _check_not_input(output_path, input_path)
+            if script_output:
+                _check_script_output_path(output_path)
     except (_CliError, ValueError) as exc:
         return str(exc)
     return None
@@ -117,7 +123,7 @@ def to_cadquery(input_path: str, output_path: str | None = None, tol: float | No
     from .parametric import Unsupported
     from .convert import cadquery_file
     out = output_path or str(Path(input_path).with_suffix(".py"))
-    if (err := _bad_input(input_path, tol, out)):
+    if (err := _bad_input(input_path, tol, out, script_output=True)):
         return {"error": err}
     try:
         return cadquery_file(input_path, out, tol=tol)
@@ -152,7 +158,7 @@ def to_openscad(input_path: str, output_path: str | None = None, tol: float | No
     from .convert import openscad_file
     from .parametric import Unsupported
     out = output_path or str(Path(input_path).with_suffix(".scad"))
-    if (err := _bad_input(input_path, tol, out)):
+    if (err := _bad_input(input_path, tol, out, script_output=True)):
         return {"error": err}
     try:
         return openscad_file(input_path, out, tol=tol)
@@ -190,7 +196,7 @@ def to_freecad(input_path: str, output_path: str | None = None, tol: float | Non
     from .convert import freecad_file
     from .parametric import Unsupported
     out = output_path or str(Path(input_path).with_suffix(".FCMacro"))
-    if (err := _bad_input(input_path, tol, out)):
+    if (err := _bad_input(input_path, tol, out, script_output=True)):
         return {"error": err}
     try:
         return freecad_file(input_path, out, tol=tol)

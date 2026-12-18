@@ -83,3 +83,17 @@ def test_mcp_edit_params_default_render_directory_returns_error(tmp_path):
     err = _call("edit_params", {"script_path": str(script), "changes": {"base_x": "+1"}})
     assert "output is a directory" in err["error"]
     assert script.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("tool", ["to_cadquery", "to_openscad", "to_freecad"])
+def test_mcp_script_writers_refuse_mesh_or_step_paths(tmp_path, tool):
+    stl = tmp_path / "c.stl"
+    to_mesh(cube()).export(stl)
+    step = tmp_path / "keep.step"
+    step.write_text("ISO-10303-21;")
+    err = _call(tool, {"input_path": str(stl), "output_path": str(step)})
+    assert "script output cannot be a .step file" in err["error"]
+    assert step.read_text() == "ISO-10303-21;"
+    err2 = _call(tool, {"input_path": str(stl), "output_path": str(tmp_path / "out.stl")})
+    assert "script output cannot be a .stl file" in err2["error"]
+    assert not (tmp_path / "out.stl").exists()
