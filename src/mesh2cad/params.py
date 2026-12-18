@@ -147,8 +147,6 @@ def edit_script(path: str, changes: dict, output_path: str | None = None, *,
     _check_geometry(script, resolved)
     new_text = _rewrite(script, resolved)
     backend = script.backend
-    if output_path is not None:
-        _check_writable_location(output_path, "output")
     if output_script is not None and not in_place:
         _check_writable_location(output_script, "output script")
         _check_script_suffix(output_script)
@@ -156,6 +154,7 @@ def edit_script(path: str, changes: dict, output_path: str | None = None, *,
     if dest is None and default_render and _backend_available(backend):
         dest = str(_default_render_path(path, backend))
     if dest is not None:
+        _check_writable_location(dest, "output")
         _check_suffix(backend, dest)
         if not _backend_available(backend):
             raise ParamError(_missing_backend(backend) + " Nothing was written.")

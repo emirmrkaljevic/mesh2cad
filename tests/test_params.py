@@ -721,3 +721,14 @@ def test_params_and_edit_reject_binary_file_or_directory(tmp_path, capsys):
     assert main(["edit", str(tmp_path), "--set", "base_x=+1"]) == 2
     err = capsys.readouterr().err
     assert "script path is a directory" in err and "Traceback" not in err
+
+
+def test_edit_default_render_path_directory_is_refused(tmp_path):
+    stl = _mesh(tmp_path, cube, "cube")
+    script = _script(tmp_path, stl, "cadquery")
+    before = Path(script).read_text(encoding="utf-8")
+    default_step = Path(script).with_suffix(".step")
+    default_step.mkdir()
+    with pytest.raises(ParamError, match="output is a directory"):
+        edit_script(str(script), {"base_x": "+1"}, in_place=True, default_render=True)
+    assert Path(script).read_text(encoding="utf-8") == before

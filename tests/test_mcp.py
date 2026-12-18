@@ -70,3 +70,16 @@ def test_mcp_params_binary_and_directory_return_error(tmp_path):
     assert "not a script mesh2cad generated" in _call("edit_params", {"script_path": str(stl), "changes": {"base_x": 1}})["error"]
     assert "script path is a directory" in _call("list_params", {"script_path": str(tmp_path)})["error"]
     assert "script path is a directory" in _call("edit_params", {"script_path": str(tmp_path), "changes": {"base_x": 1}})["error"]
+
+
+def test_mcp_edit_params_default_render_directory_returns_error(tmp_path):
+    stl = tmp_path / "box.stl"
+    to_mesh(cube()).export(stl)
+    script = tmp_path / "box.py"
+    res = _call("to_cadquery", {"input_path": str(stl), "output_path": str(script)})
+    assert "error" not in res
+    before = script.read_text(encoding="utf-8")
+    (tmp_path / "box.step").mkdir()
+    err = _call("edit_params", {"script_path": str(script), "changes": {"base_x": "+1"}})
+    assert "output is a directory" in err["error"]
+    assert script.read_text(encoding="utf-8") == before
