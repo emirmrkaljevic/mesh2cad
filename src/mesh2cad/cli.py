@@ -66,6 +66,16 @@ def _check_not_input(out: str, src: str) -> None:
         raise _CliError(f"output path is the input mesh: {out}. Nothing was written.")
 
 
+def _check_distinct_outputs(paths: list[str]) -> None:
+    """Two output flags must not write to the same file."""
+    seen: list[str] = []
+    for path in paths:
+        for prev in seen:
+            if _same_file(path, prev):
+                raise _CliError(f"two outputs point to the same file: {path}. Nothing was written.")
+        seen.append(path)
+
+
 def _script(kind: str, path: str, a) -> int:
     from .parametric import Unsupported
     kw = dict(tol=a.tol, cylinders=not a.no_cylinders, spheres=not a.no_spheres, cones=not a.no_cones)
@@ -115,10 +125,13 @@ def _convert(a) -> int:
 def _convert_checked(a) -> int:
     from .convert import convert_file
     _check_mesh_input(a.input)
-    for out in (a.cadquery, a.openscad, a.freecad, a.output, a.report):
-        if out:
-            _check_output_path(out)
-            _check_not_input(out, a.input)
+    writes_step = bool(a.output) or not (a.cadquery or a.openscad or a.freecad)
+    step_out = a.output or (str(Path(a.input).with_suffix(".step")) if writes_step else None)
+    outputs = [out for out in (a.cadquery, a.openscad, a.freecad, step_out, a.report) if out]
+    for out in outputs:
+        _check_output_path(out)
+        _check_not_input(out, a.input)
+    _check_distinct_outputs(outputs)
     if a.cadquery:
         rc = _script("cadquery", a.cadquery, a)
         if rc:

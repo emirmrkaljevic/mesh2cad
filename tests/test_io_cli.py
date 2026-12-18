@@ -342,3 +342,25 @@ def test_cli_refuses_to_overwrite_the_input_mesh(tmp_path, capsys):
     assert main(["convert", str(stl), "-o", str(link)]) == 1
     assert "output path is the input mesh" in capsys.readouterr().err
     assert stl.read_bytes() == before
+
+
+def test_cli_checks_default_step_path_and_duplicate_outputs(tmp_path, capsys):
+    stl = _cube_stl(tmp_path)
+    default_step = tmp_path / "cube.step"
+    default_step.mkdir()
+    assert main(["convert", str(stl)]) == 1
+    err = capsys.readouterr().err
+    assert "output path is a directory" in err and "Traceback" not in err
+    default_step.rmdir()
+
+    same = tmp_path / "out.step"
+    assert main(["convert", str(stl), "-o", str(same), "--report", str(same)]) == 1
+    err = capsys.readouterr().err
+    assert "two outputs point to the same file" in err and "Traceback" not in err
+    assert not same.exists()
+
+    script = tmp_path / "part.py"
+    assert main(["convert", str(stl), "--cadquery", str(script), "--openscad", str(script)]) == 1
+    err = capsys.readouterr().err
+    assert "two outputs point to the same file" in err and "Traceback" not in err
+    assert not script.exists()
