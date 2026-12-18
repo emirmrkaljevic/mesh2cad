@@ -392,12 +392,12 @@ def test_bottom_boss_that_leaves_the_lower_step_is_refused():
     assert "a boss is partly outside the face it sits on" in message
 
 
-def test_side_boss_on_a_combined_extrusion_is_still_refused():
-    """A boss on a vertical wall of the union stays refused."""
+def test_side_boss_that_leaves_the_wall_is_refused():
+    """The circle hangs off the +X wall of the foot. The message names the wall."""
     step = (cq.Workplane("XY").polyline(STEP).close().extrude(4).translate((0, 0, 6)))
-    boss = cq.Solid.makeCylinder(3.0, 8.0, cq.Vector(48.0, 9.0, 3.0), cq.Vector(1, 0, 0))
+    boss = cq.Solid.makeCylinder(3.0, 8.0, cq.Vector(48.0, 2.0, 3.0), cq.Vector(1, 0, 0))
     message = _refuse(_l().union(step).union(cq.Workplane().add(boss)))
-    assert "a boss on a combined extrusion is not supported yet" in message
+    assert "a boss circle does not lie inside the side wall" in message
 
 
 def test_edit_step_boss_height_and_refuse_a_circle_that_leaves(tmp_path):

@@ -14,6 +14,12 @@ A part qualifies when every region is a plane, an axis-aligned cylinder, or a
   ``boss_N_y``) or the bottom (the same names, plus ``boss_N_side`` -1).
   A through-hole coaxial with that boss keeps ``hole_N_d`` and the cutter
   runs out the free end;
+* a straight round boss on a flat side wall perpendicular to X or Y. The
+  names are the side-boss names (``boss_N_d``, ``boss_N_h``, ``boss_N_z``,
+  ``boss_N_dir``, and ``boss_N_y`` or ``boss_N_x``). The circle lies inside
+  one edge of a Z extrusion, and that edge is exposed on the boolean. A
+  through-hole coaxial with that boss is ``boss_N_hole_d`` and passes
+  through the boss and the wall;
 * a planar clip where one face is tilted to all three axes (at most four);
 * a union of partial-depth extrusions, when the intersection above misses the
   mesh. Each extrusion has its own sketch and depth. A 45 degree chamfer on
@@ -50,16 +56,19 @@ from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
 from OCP.BOPAlgo import BOPAlgo_Builder
 from OCP.GeomAbs import GeomAbs_Line
 from OCP.GProp import GProp_GProps
-from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.TopAbs import TopAbs_FACE, TopAbs_IN, TopAbs_ON, TopAbs_SOLID, TopAbs_WIRE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 
 from .extrude import (
-    _AXIS_NAME, _PROFILE_AXES, _attitude, _drop_collinear, _drop_near, _eps,
-    _loop_polygon, _loops, _merge_walls, _min_area, _nice_loop, _outward, _partial_span,
-    _perp_dist, _plane_coord, _polygons_from_cap, _project, _shoelace, _unit,
+    SIDE_FAR_PY, SIDE_FAR_SCAD, SIDE_WALL_PY, SIDE_WALL_SCAD, _AXIS_NAME,
+    _PROFILE_AXES, _Reject, _attitude, _axis_edges, _drop_collinear, _drop_near,
+    _eps, _flat_span, _loop_polygon, _loops, _merge_walls, _min_area, _nice_loop,
+    _outward, _partial_span, _perp_dist, _plane_coord, _polygons_from_cap, _project,
+    _shoelace, _side_boss_far, _side_boss_plan, _side_dir_code, _unit,
+    profile_has_side_boss, profile_has_side_through_hole, side_boss_hole_cut,
+    side_boss_solid,
 )
 from .fit import Cone, Cylinder, Plane, Sphere
 from .parametric import (
@@ -687,15 +696,11 @@ def _fuse_2d(faces, fuzzy):
     sew.Add(op.Shape())
     sew.Perform()
     sewn = sew.SewedShape()
-    # UnifySameDomain segfaults on a large messy union (a fitted printed part
-    # whose outline is hundreds of faces). A child process keeps the refusal
-    # path alive; a small outline stays in-process, as the tests do.
-    if len(faces) > 24:
-        from .brep import safe_unify
-        return safe_unify(sewn, float(fuzzy))
-    uni = ShapeUpgrade_UnifySameDomain(sewn, True, True, False)
-    uni.Build()
-    return uni.Shape()
+    # UnifySameDomain segfaults on some unions, including a small one whose
+    # faces came from a noisy hole. A child process keeps the refusal path
+    # alive and returns the sewn shape when the unify does not.
+    from .brep import safe_unify
+    return safe_unify(sewn, float(fuzzy))
 
 
 def _faces_of(shape):
@@ -1456,6 +1461,14 @@ def _solid(positives, cuts, holes, clips, mode="intersect", cones=None, bosses=N
         op.Build()
         shape = op.Shape()
     for boss in bosses or []:
+        if boss.get("axis", "Z") != "Z":
+            tool = _side_boss_tool(boss)
+            op = BRepAlgoAPI_Fuse(shape, tool)
+            op.Build()
+            shape = op.Shape()
+            if "hole_d" in boss:
+                shape = _add_cut(shape, _side_boss_hole_tool(boss, positives))
+            continue
         # Sunk by the same overlap the extrusions use, so the boss fuses
         # with the face instead of sharing it. The free end stays put.
         # A bottom boss grows along -Z: the overlap reaches up into the face.
@@ -1731,11 +1744,12 @@ def _with_index(spec):
     return out
 
 
-def _try_stack(m, regions, holes, tol, samples, source=None, candidates=()):
+def _try_stack(m, regions, holes, tol, samples, source=None, candidates=(), side_candidates=()):
     """Partial-depth union. None when it cannot be built.
 
     ``m`` may have bosses peeled off. The score is against ``source``, with
-    those bosses fused back on when they sit on a top face.
+    those bosses fused back on when they sit on a face. A side boss on a Z
+    extrusion's wall is included.
     """
     try:
         from .stack import extract_stack
@@ -1749,18 +1763,17 @@ def _try_stack(m, regions, holes, tol, samples, source=None, candidates=()):
         cuts = [_with_index(c) for c in spec["cuts"]]
         mode = spec.get("combine") or "union"
         shape = _solid(positives, cuts, spec["holes"], [], mode=mode)
-        bosses = _apply_bosses(shape, positives, candidates, tol)
-        if bosses is None:
+        placed = _place_bosses(shape, positives, spec["holes"], candidates, side_candidates, tol)
+        if placed is None:
             return None
-        linked = [dict(hole) for hole in spec["holes"]]
-        _link_boss_holes(linked, bosses, tol)
+        bosses, linked = placed
         if bosses:
             shape = _solid(positives, cuts, linked, [], mode=mode, bosses=bosses)
             spec = dict(spec)
             spec["holes"] = linked
             spec["bosses"] = bosses
     except Unsupported as exc:
-        if "partly outside the face" in str(exc):
+        if _boss_text_refused(exc):
             raise
         return None
     except Exception:
@@ -2168,6 +2181,8 @@ def _link_boss_holes(holes, bosses, tol):
             continue
         radius = float(hole["d"]) / 2.0
         for index, boss in enumerate(bosses, 1):
+            if boss.get("axis", "Z") != "Z":
+                continue
             dist = math.hypot(float(hole["x"]) - boss["x"], float(hole["y"]) - boss["y"])
             if dist + radius > float(boss["d"]) / 2.0 + gap:
                 continue
@@ -2183,6 +2198,347 @@ def _link_boss_holes(holes, bosses, tol):
                     continue
             hole["through_boss"] = index
             break
+
+
+def _side_wall_boss_candidates(mesh, regions, tol):
+    """Straight outward X or Y bosses, and the faces to drop before the silhouette.
+
+    A full-turn cylinder with one end on a broad wall and the other on a disk
+    is a candidate. Anything else is left in the mesh, and
+    :func:`_refuse_surfaces` names it. Returns ``(candidates, skip_ids)``.
+    """
+    walls = [region for region in regions if isinstance(region.surface, Plane)]
+    cylinders = [region for region in regions if isinstance(region.surface, Cylinder)]
+    try:
+        previews, disks = _side_boss_plan(mesh, walls, cylinders, tol)
+    except _Reject:
+        return [], set()
+    skip = set()
+    for preview in previews:
+        for region in preview["regs"]:
+            skip.add(id(region))
+    for disk in disks:
+        skip.add(id(disk))
+    return previews, skip
+
+
+def _host_side_edge(spec, direction, along, radius, z, wall_t, slack):
+    """The outline edge of one Z extrusion that this circle stands on.
+
+    Returns ``(edge, reason)``. ``reason`` is None when this extrusion owns
+    the wall and the circle lies on that edge. ``z``, ``span``, or ``many``
+    means the wall is this extrusion's but the circle does not fit it.
+    ``None`` for the reason means the wall is not an edge of this extrusion.
+    """
+    if spec.get("axis") != "Z":
+        return None, None
+    edges = _axis_edges(spec["outline"])
+    at_wall = [
+        edge for edge in edges
+        if edge["code"] == int(direction) and abs(float(edge["coord"]) - float(wall_t)) <= float(slack)
+    ]
+    if not at_wall:
+        return None, None
+    z0 = float(spec["origin"])
+    length = float(spec["length"])
+    if (float(z) - float(radius) < z0 - float(slack)
+            or float(z) + float(radius) > z0 + length + float(slack)):
+        return None, "z"
+    fits = []
+    for edge in at_wall:
+        lo, hi = _flat_span(edge, 0.0)
+        if (float(along) - float(radius) >= lo - float(slack)
+                and float(along) + float(radius) <= hi + float(slack)):
+            fits.append(edge)
+    if len(fits) == 1:
+        return fits[0], None
+    if not fits:
+        return None, "span"
+    return None, "many"
+
+
+def _seat_side(shape, candidate, edge, spec, tol):
+    """``on`` when the circle lies on the exposed wall, ``over`` when it leaves it.
+
+    The rim has to sit on the face: material just inside the wall, empty just
+    outside. The centre may be empty on both sides when a coaxial hole passes
+    through the boss. A rim sample that is empty because the boolean clips the
+    wall away is ``over``.
+    """
+    axis = int(candidate["axis"])
+    sign = 1.0 if int(candidate["sign"]) > 0 else -1.0
+    radius = float(candidate["radius"])
+    wall = float(edge["coord"])
+    along = float(candidate["along"])
+    z = float(candidate["z"])
+    delta = min(0.35, max(3.0 * tol, 0.12))
+    slack = max(4.0 * tol, 0.2)
+    rad = max(radius - slack, 0.05)
+    lo, hi = _flat_span(edge, 0.0)
+    z0 = float(spec["origin"])
+    z1 = z0 + float(spec["length"])
+    samples = [(along, z)]
+    for k in range(16):
+        ang = 2.0 * math.pi * k / 16.0
+        samples.append((along + rad * math.cos(ang), z + rad * math.sin(ang)))
+    try:
+        clf = BRepClass3d_SolidClassifier(_one_solid(shape))
+    except Exception:
+        return "miss"
+
+    def inside_at(a, zz, t):
+        point = [0.0, 0.0, float(zz)]
+        if axis == 0:
+            point[0] = float(t)
+            point[1] = float(a)
+        else:
+            point[0] = float(a)
+            point[1] = float(t)
+        clf.Perform(gp_Pnt(*point), 1e-6)
+        state = clf.State()
+        return state == TopAbs_IN or state == TopAbs_ON
+
+    def in_rect(a, zz):
+        return lo - slack <= float(a) <= hi + slack and z0 - slack <= float(zz) <= z1 + slack
+
+    rim_on = rim_bad = 0
+    centre_on = centre_hole = False
+    for index, (a, zz) in enumerate(samples):
+        inward = inside_at(a, zz, wall - sign * delta)
+        outward = inside_at(a, zz, wall + sign * delta)
+        on_face = inward and not outward
+        if index == 0:
+            centre_on = on_face
+            centre_hole = (not inward and not outward and in_rect(a, zz))
+            continue
+        if on_face:
+            rim_on += 1
+        else:
+            rim_bad += 1
+    if rim_bad and rim_on:
+        return "over"
+    if rim_bad:
+        return "miss"
+    if rim_on and (centre_on or centre_hole):
+        return "on"
+    return "miss"
+
+
+def _apply_side_bosses(shape, positives, candidates, tol):
+    """Side-boss dicts for candidates that sit on an exposed wall of ``shape``.
+
+    ``None`` when this solid does not expose the wall, so another construction
+    can be tried. A circle that meets the wall and then leaves it is refused.
+    The host is a Z extrusion: the wall is one axis-aligned edge of its outline.
+    """
+    if not candidates:
+        return []
+    if shape is None:
+        return None
+    slack = _eps(tol, 0.35)
+    bosses = []
+    for candidate in candidates:
+        direction = _side_dir_code(int(candidate["axis"]), int(candidate["sign"]))
+        owned = []
+        for index, spec in enumerate(positives):
+            edge, reason = _host_side_edge(
+                spec, direction, candidate["along"], candidate["radius"], candidate["z"],
+                candidate["wall_t"], slack,
+            )
+            if reason in ("z", "span", "many"):
+                raise Unsupported("a boss circle does not lie inside the side wall")
+            if edge is not None:
+                owned.append((index, edge))
+        if not owned:
+            return None
+        seated = []
+        for index, edge in owned:
+            seat = _seat_side(shape, candidate, edge, positives[index], tol)
+            if seat == "over":
+                raise Unsupported("a boss circle does not lie inside the side wall")
+            if seat == "on":
+                seated.append((index, edge))
+        if len(seated) != 1:
+            if not seated:
+                return None
+            raise Unsupported("a boss circle does not lie inside the side wall")
+        host, edge = seated[0]
+        height = abs(float(candidate["free_t"]) - float(edge["coord"]))
+        if height <= max(2.0 * tol, 0.05):
+            return None
+        axis = int(candidate["axis"])
+        along = float(candidate["along"])
+        wall = float(edge["coord"])
+        if axis == 0:
+            x, y = wall, along
+            axis_name = "X"
+        else:
+            x, y = along, wall
+            axis_name = "Y"
+        bosses.append({
+            "d": _nice(2.0 * float(candidate["radius"]), tol),
+            "h": _nice(height, tol),
+            "axis": axis_name,
+            "dir": int(direction),
+            "z": _nice(float(candidate["z"]), tol),
+            "x": _nice(x, tol),
+            "y": _nice(y, tol),
+            "host": int(host),
+        })
+    bosses.sort(key=lambda boss: (boss["x"], boss["y"], boss["z"], boss["d"]))
+    return bosses
+
+
+def _side_boss_tool(boss):
+    """Cylinder sunk 0.02 mm into the wall. The free end stays at ``boss_N_h``."""
+    axis = 0 if boss["axis"] == "X" else 1
+    sign = 1.0 if int(boss["dir"]) > 0 else -1.0
+    wall = float(boss["x"] if axis == 0 else boss["y"])
+    height = float(boss["h"])
+    start = wall - _OVERLAP if sign > 0 else wall - height
+    point = [float(boss["x"]), float(boss["y"]), float(boss["z"])]
+    point[axis] = start
+    return _cylinder(point, axis, float(boss["d"]) / 2.0, height + _OVERLAP)
+
+
+def _side_boss_hole_tool(boss, positives):
+    """Through-hole cutter from the free end to the far side of the host wall."""
+    axis = 0 if boss["axis"] == "X" else 1
+    sign = 1.0 if int(boss["dir"]) > 0 else -1.0
+    wall = float(boss["x"] if axis == 0 else boss["y"])
+    free = wall + sign * float(boss["h"])
+    spec = positives[int(boss["host"])]
+    far = _side_boss_far(spec["outline"], spec.get("cutouts") or [], boss, 0.25)
+    if far is None:
+        raise Unsupported("a hole along a side boss is not supported yet")
+    start = (float(far) if sign > 0 else free) - 1.0
+    length = abs(free - float(far)) + 2.0
+    point = [float(boss["x"]), float(boss["y"]), float(boss["z"])]
+    point[axis] = start
+    return _cylinder(point, axis, float(boss["hole_d"]) / 2.0, length)
+
+
+def _boss_axis_span(boss):
+    sign = 1.0 if int(boss["dir"]) > 0 else -1.0
+    wall = float(boss["x"] if boss["axis"] == "X" else boss["y"])
+    free = wall + sign * float(boss["h"])
+    return min(wall, free), max(wall, free)
+
+
+def _hole_meets_boss(hole, boss, gap):
+    """True when this hole's cylinder runs into the side boss."""
+    boss_axis = "XYZ".index(boss["axis"])
+    hole_axis = "XYZ".index(hole["axis"])
+    boss_r = float(boss["d"]) / 2.0
+    hole_r = float(hole["d"]) / 2.0
+    centre = [float(boss["x"]), float(boss["y"]), float(boss["z"])]
+    hole_pt = [0.0, 0.0, 0.0]
+    for coord in "xyz":
+        if coord in hole:
+            hole_pt["xyz".index(coord)] = float(hole[coord])
+    blo, bhi = _boss_axis_span(boss)
+    hlo = float(hole.get("span0", hole_pt[hole_axis]))
+    hhi = float(hole.get("span1", hole_pt[hole_axis]))
+    if hlo > hhi:
+        hlo, hhi = hhi, hlo
+    if hole_axis == boss_axis:
+        dist = _perp_dist(boss_axis, centre, hole_pt)
+        return dist < boss_r + hole_r - gap and min(hhi, bhi) >= max(hlo, blo) - gap
+    # The hole is fixed at ``hole_pt`` except along its own axis. The boss
+    # segment is fixed except along its axis. They meet when each line crosses
+    # the other's span and the remaining coordinate is closer than the radii.
+    if not (blo - gap <= float(hole_pt[boss_axis]) <= bhi + gap):
+        return False
+    if not (hlo - gap <= float(centre[hole_axis]) <= hhi + gap):
+        return False
+    third = 3 - hole_axis - boss_axis
+    return abs(float(hole_pt[third]) - float(centre[third])) < boss_r + hole_r - gap
+
+
+def _claim_side_holes(holes, bosses, positives, tol):
+    """Move a coaxial through-hole onto its side boss as ``hole_d``.
+
+    The cutter then uses ``boss_N_hole_d`` and passes through the wall, the
+    same names a side boss on one extrusion already uses. A hole that meets a
+    side boss and is not that through-hole is refused. Other holes stay.
+    """
+    if not any(boss.get("axis", "Z") != "Z" for boss in bosses):
+        return holes
+    gap = max(4.0 * tol, 0.35)
+    claimed = set()
+    for boss in bosses:
+        if boss.get("axis", "Z") == "Z":
+            continue
+        sign = 1.0 if int(boss["dir"]) > 0 else -1.0
+        wall = float(boss["x"] if boss["axis"] == "X" else boss["y"])
+        free = wall + sign * float(boss["h"])
+        spec = positives[int(boss["host"])]
+        far = _side_boss_far(spec["outline"], spec.get("cutouts") or [], boss, gap)
+        for index, hole in enumerate(holes):
+            if index in claimed or not _hole_meets_boss(hole, boss, gap):
+                continue
+            same = hole.get("axis") == boss["axis"]
+            centre = [float(boss["x"]), float(boss["y"]), float(boss["z"])]
+            hole_pt = [0.0, 0.0, 0.0]
+            for coord in "xyz":
+                if coord in hole:
+                    hole_pt["xyz".index(coord)] = float(hole[coord])
+            coaxial = same and _perp_dist("XYZ".index(boss["axis"]), centre, hole_pt) <= gap
+            if not coaxial:
+                raise Unsupported("a hole on a side boss is not coaxial")
+            if float(hole["d"]) >= float(boss["d"]) - gap:
+                raise Unsupported("a hole along a side boss is not supported yet")
+            if "depth" in hole or "cbore_d" in hole or "chamfer" in hole or far is None:
+                raise Unsupported("a hole along a side boss is not supported yet")
+            lo = float(hole.get("span0", 0.0))
+            hi = float(hole.get("span1", 0.0))
+            ends = (min(lo, hi), max(lo, hi))
+            outer = max(free, wall) if sign > 0 else min(free, wall)
+            inner = float(far)
+            if abs(ends[0] - min(inner, outer)) > gap or abs(ends[1] - max(inner, outer)) > gap:
+                raise Unsupported("a hole along a side boss is not supported yet")
+            boss["hole_d"] = float(hole["d"])
+            claimed.add(index)
+    return [hole for index, hole in enumerate(holes) if index not in claimed]
+
+
+def _boss_text_refused(exc: BaseException) -> bool:
+    text = str(exc)
+    return (
+        "partly outside the face" in text
+        or "side wall" in text
+        or "side boss" in text
+    )
+
+
+def _place_bosses(shape, positives, holes, z_candidates, side_candidates, tol):
+    """``(bosses, holes)`` seated on ``shape``, or None when the faces are missing.
+
+    A circle that leaves a face it does meet is raised, not treated as a miss.
+    """
+    if shape is None and (z_candidates or side_candidates):
+        return None
+    try:
+        bosses = _apply_bosses(shape, positives, z_candidates, tol)
+        if bosses is None:
+            return None
+        side = _apply_side_bosses(shape, positives, side_candidates, tol)
+        if side is None:
+            return None
+    except Unsupported as exc:
+        if _boss_text_refused(exc):
+            raise
+        return None
+    bosses = list(bosses) + list(side)
+    linked = [dict(hole) for hole in holes]
+    try:
+        _link_boss_holes(linked, bosses, tol)
+        linked = _claim_side_holes(linked, bosses, positives, tol)
+    except Unsupported as exc:
+        if _boss_text_refused(exc):
+            raise
+        return None
+    return bosses, linked
 
 
 def _boss_z_expr(names, host: int) -> str:
@@ -2214,11 +2570,13 @@ def _boss_cylinder_expr(names, boss, index: int, lang: str = "cadquery") -> tupl
     return f"{z} - {_OVERLAP}", length
 
 
-def _measure_feats(feats, candidates, tol, samples, source):
-    """Score ``feats`` against ``source``, fusing bosses that sit on a top face.
+def _measure_feats(feats, candidates, tol, samples, source, side_candidates=()):
+    """Score ``feats`` against ``source``, fusing bosses that sit on a face.
 
     Returns ``(score, feats)``. The feats carry ``bosses`` and any hole that
-    leaves through one of them. ``(None, None)`` when the bosses do not sit.
+    leaves through one of them. A side boss keeps a coaxial through-hole as
+    ``hole_d`` and drops it from the hole list. ``(None, None)`` when the
+    bosses do not sit.
     """
     csg = feats["csg"]
     positives = [_with_index(p) for p in csg["positive"]]
@@ -2229,14 +2587,14 @@ def _measure_feats(feats, candidates, tol, samples, source):
     cones = csg.get("cones")
     try:
         shape = _solid(positives, cuts, holes, clips, mode=mode, cones=cones)
-        bosses = _apply_bosses(shape, positives, candidates, tol)
-        if bosses is None:
+        placed = _place_bosses(shape, positives, holes, candidates, side_candidates, tol)
+        if placed is None:
             return None, None
-        _link_boss_holes(holes, bosses, tol)
+        bosses, holes = placed
         if bosses:
             shape = _solid(positives, cuts, holes, clips, mode=mode, cones=cones, bosses=bosses)
     except Unsupported as exc:
-        if "partly outside the face" in str(exc):
+        if _boss_text_refused(exc):
             raise
         return None, None
     except Exception:
@@ -2252,10 +2610,11 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
     """Recognise a small boolean of extrusions. Raises :class:`Unsupported`."""
     source = m
     candidates, boss_skip = _z_top_boss_candidates(m, regions, tol)
-    _refuse_surfaces(m, regions, allow=boss_skip)
+    side_candidates, side_skip = _side_wall_boss_candidates(m, regions, tol)
+    _refuse_surfaces(m, regions, allow=boss_skip | side_skip)
     holes, annuli = _holes(m, regions, tol)
-    if boss_skip:
-        m, regions, id_map = _drop_faces(m, regions, boss_skip)
+    if boss_skip or side_skip:
+        m, regions, id_map = _drop_faces(m, regions, boss_skip | side_skip)
         annuli = {id_map[i] for i in annuli if i in id_map}
     clips, clip_ids = _clips(m, regions, tol)
     # Annulus faces would fill a counterbore. Clip faces stay: they are part of
@@ -2263,7 +2622,10 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
     skip = set(annuli)
     specs = {}
     for axis in range(3):
-        sil = _silhouette(m, regions, axis, holes, skip, tol, planar_only=bool(candidates))
+        sil = _silhouette(
+            m, regions, axis, holes, skip, tol,
+            planar_only=bool(candidates or side_candidates),
+        )
         if sil is not None:
             specs[axis] = _round_spec(sil, tol)
     if not specs:
@@ -2275,20 +2637,24 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
         positives = [specs[a] for a in axes if a in specs]
         try:
             shape = _solid(positives, cuts, holes, clips if use_clips else [])
-            bosses = _apply_bosses(shape, positives, candidates, tol)
-            if bosses is None:
+            placed = _place_bosses(shape, positives, holes, candidates, side_candidates, tol)
+            if placed is None:
                 return {"max_deviation": 1e9, "volume_error_pct": 1e9}
+            bosses, linked = placed
             if bosses:
-                linked = [dict(hole) for hole in holes]
-                _link_boss_holes(linked, bosses, tol)
                 shape = _solid(positives, cuts, linked, clips if use_clips else [], bosses=bosses)
         except Unsupported as exc:
-            if "partly outside the face" in str(exc):
+            if _boss_text_refused(exc):
                 raise
             return {"max_deviation": 1e9, "volume_error_pct": 1e9}
         except Exception:
             return {"max_deviation": 1e9, "volume_error_pct": 1e9}
         return _score(shape, source, tol, samples)
+
+    def _unseated_boss(score):
+        if side_candidates and not candidates:
+            raise Unsupported("a boss circle does not lie inside the side wall")
+        raise Unsupported("a boss on a combined extrusion is not supported yet")
 
     axes = [a for a in (2, 0, 1) if a in specs]
     cache = {}
@@ -2392,7 +2758,10 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
             chosen, best = trial, got
             break
     if not _ok(best, tol):
-        stacked = _try_stack(m, regions, holes, tol, samples, source=source, candidates=candidates)
+        stacked = _try_stack(
+            m, regions, holes, tol, samples, source=source,
+            candidates=candidates, side_candidates=side_candidates,
+        )
         if stacked is not None:
             got, spec = stacked
             if _ok(got, tol):
@@ -2400,11 +2769,18 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
             if got["max_deviation"] < best["max_deviation"]:
                 best = got
     if not _ok(best, tol):
-        refined = _try_refine(m, regions, holes, specs, clips, use_clips, skip, tol, samples)
+        try:
+            refined = _try_refine(m, regions, holes, specs, clips, use_clips, skip, tol, samples)
+        except MemoryError:
+            # A rebuilt solid can ask for more face pairs than the deviation
+            # check will hold. The score already in hand is the refusal.
+            refined = None
         if refined is not None:
             got, result = refined
-            if candidates:
-                measured, stamped = _measure_feats(result, candidates, tol, samples, source)
+            if candidates or side_candidates:
+                measured, stamped = _measure_feats(
+                    result, candidates, tol, samples, source, side_candidates,
+                )
                 got, result = measured, stamped
             if got is not None and _ok(got, tol):
                 return result
@@ -2416,7 +2792,7 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
         # stations above, are still missing. The sweep cuts those back.
         # A boss candidate keeps this off that path: the section distance on a
         # boss mesh is expensive, and the boss is named on the solids above.
-        if not candidates:
+        if not candidates and not side_candidates:
             from .sweep import try_sweep
             swept = try_sweep(m, regions, tol)
             if swept is not None:
@@ -2425,15 +2801,15 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
                     return result
                 if got["max_deviation"] < best["max_deviation"]:
                     best = got
-        if candidates and best["max_deviation"] >= 1e8:
-            raise Unsupported("a boss on a combined extrusion is not supported yet")
+        if (candidates or side_candidates) and best["max_deviation"] >= 1e8:
+            _unseated_boss(best)
         _fail(best, tol)
     chosen = shrink(chosen, cuts, use_clips)
     # confirm the reduced solid, not a lucky sample of a larger one
     final = score_of(chosen, cuts, use_clips)
     if not _ok(final, tol):
-        if candidates and final["max_deviation"] >= 1e8:
-            raise Unsupported("a boss on a combined extrusion is not supported yet")
+        if (candidates or side_candidates) and final["max_deviation"] >= 1e8:
+            _unseated_boss(final)
         _fail(final, tol)
     positives = [_public(specs[a]) for a in (2, 0, 1) if a in chosen]
     feats = {
@@ -2444,12 +2820,15 @@ def extract_csg(m: trimesh.Trimesh, regions, tol: float) -> dict:
         },
         "holes": holes,
     }
-    if not candidates:
+    if not candidates and not side_candidates:
         return feats
-    _score_got, stamped = _measure_feats(feats, candidates, tol, samples, source)
+    _score_got, stamped = _measure_feats(
+        feats, candidates, tol, samples, source, side_candidates,
+    )
     if stamped is None or not _ok(_score_got, tol):
-        if candidates and (_score_got is None or _score_got["max_deviation"] >= 1e8):
-            raise Unsupported("a boss on a combined extrusion is not supported yet")
+        if (candidates or side_candidates) and (
+                _score_got is None or _score_got["max_deviation"] >= 1e8):
+            _unseated_boss(_score_got)
         _fail(_score_got or final, tol)
     return stamped
 
@@ -2560,7 +2939,22 @@ def _param_rows(feats, tol):
                 numbers.append((f"{pre}_y", clip["y"], ""))
                 numbers.append((f"{pre}_z", clip["z"], ""))
                 numbers.append((f"{pre}_d", clip["d"], "plane: normal · point = d"))
+    _side_face = {1: "+X", -1: "-X", 2: "+Y", -2: "-Y"}
     for i, boss in enumerate(feats.get("bosses") or [], 1):
+        if boss.get("axis", "Z") != "Z":
+            face = _side_face[int(boss["dir"])]
+            numbers.append((f"boss_{i}_d", boss["d"], "diameter"))
+            numbers.append((f"boss_{i}_h", boss["h"], f"length outward from the {face} wall"))
+            numbers.append((f"boss_{i}_z", boss["z"], "height of the axis on the wall"))
+            if boss["axis"] == "X":
+                numbers.append((f"boss_{i}_y", boss["y"], "position along the wall"))
+            else:
+                numbers.append((f"boss_{i}_x", boss["x"], "position along the wall"))
+            numbers.append((f"boss_{i}_dir", float(boss["dir"]),
+                            "direction: 1 along +X, -1 along -X, 2 along +Y, -2 along -Y"))
+            if "hole_d" in boss:
+                numbers.append((f"boss_{i}_hole_d", boss["hole_d"], "diameter of the coaxial hole"))
+            continue
         stem = names[int(boss["host"])]["stem"]
         if boss.get("side", 1) < 0:
             numbers.append((f"boss_{i}_d", boss["d"], "diameter at the bottom face"))
@@ -2804,7 +3198,18 @@ def render_cadquery(feats: dict, tol: float = 0.01, source: str | None = None) -
     elif vars_ and vars_[0] != "result":
         body.append(f"result = {vars_[0]}")
     bosses = feats.get("bosses") or []
+    if profile_has_side_boss(feats):
+        body.append(SIDE_WALL_PY)
+    if profile_has_side_through_hole(feats):
+        body.append(SIDE_FAR_PY)
     for i, boss in enumerate(bosses, 1):
+        if boss.get("axis", "Z") != "Z":
+            outline = names[int(boss["host"])]["outline"]
+            body.extend(side_boss_solid(f"boss_{i}", boss, "cadquery", outline))
+            cut = side_boss_hole_cut(f"boss_{i}", boss, "cadquery", outline)
+            if cut:
+                body.extend(cut)
+            continue
         z, height = _boss_cylinder_expr(names, boss, i, "cadquery")
         body.append(
             f"result = result.union(cq.Workplane(\"XY\", origin=(boss_{i}_x, boss_{i}_y, {z}))"
@@ -3091,9 +3496,17 @@ def render_openscad(feats: dict, tol: float = 0.01, source: str | None = None) -
         op = "union" if union else "intersection"
         positive = f"{op}() {{\n" + "\n".join(_indent(p, 1) for p in pieces) + "\n}"
     bosses = feats.get("bosses") or []
+    side_holes = []
     if bosses:
         boss_bits = []
         for i, boss in enumerate(bosses, 1):
+            if boss.get("axis", "Z") != "Z":
+                outline = names[int(boss["host"])]["outline"]
+                boss_bits.append(side_boss_solid(f"boss_{i}", boss, "openscad", outline))
+                cut = side_boss_hole_cut(f"boss_{i}", boss, "openscad", outline)
+                if cut:
+                    side_holes.append(cut)
+                continue
             z, height = _boss_cylinder_expr(names, boss, i, "openscad")
             boss_bits.append(
                 f"translate([boss_{i}_x, boss_{i}_y, {z}])\n"
@@ -3114,9 +3527,16 @@ def render_openscad(feats: dict, tol: float = 0.01, source: str | None = None) -
         sub.append(_scad_cone_at(cone["axis"], f"cone_{i}"))
     for i in range(1, len(csg["clips"]) + 1):
         sub.append(_scad_clip(i))
+    sub.extend(side_holes)
     model = ["// --- model ---"]
     if union and any(p.get("chamfer_at") for p in positives):
         model.append(_scad_chamfer_module().rstrip("\n"))
+    if profile_has_side_boss(feats):
+        model.append(SIDE_WALL_SCAD)
+        model.append("")
+    if profile_has_side_through_hole(feats):
+        model.append(SIDE_FAR_SCAD)
+        model.append("")
     model.append("module mesh2cad_part() {")
     if sub:
         model.append("  difference() {")
