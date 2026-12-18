@@ -55,7 +55,13 @@ def convert(input_path: str, output_path: str | None = None, tol: float | None =
     out = output_path or str(Path(input_path).with_suffix(".step"))
     if (err := _bad_input(input_path, tol, out)):
         return {"error": err}
-    r = convert_file(input_path, out, tol=tol, cylinders=cylinders, spheres=spheres, cones=cones).report
+    try:
+        r = convert_file(input_path, out, tol=tol, cylinders=cylinders, spheres=spheres, cones=cones).report
+    except RuntimeError as exc:
+        # a mesh that does not close into a solid is refused by the STEP writer
+        if str(exc).startswith("STEP write"):
+            return {"error": str(exc)}
+        raise
     return {"output_path": out, **r}
 
 

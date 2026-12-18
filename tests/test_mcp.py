@@ -107,3 +107,14 @@ def test_mcp_convert_writes_step_without_console_banner(tmp_path, capsys):
     out = capsys.readouterr()
     assert "Statistics on Transfer" not in out.out
     assert "Statistics on Transfer" not in out.err
+
+
+def test_mcp_convert_returns_error_when_step_write_is_refused(tmp_path):
+    one = tmp_path / "one.stl"
+    one.write_text(
+        "solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\n"
+        "vertex 0 1 0\nendloop\nendfacet\nendsolid a\n"
+    )
+    data = _call("convert", {"input_path": str(one), "output_path": str(tmp_path / "one.step")})
+    assert "STEP write refused" in data["error"]
+    assert not (tmp_path / "one.step").exists()

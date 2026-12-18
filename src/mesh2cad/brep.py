@@ -27,7 +27,7 @@ from OCP.IFSelect import IFSelect_RetDone
 from OCP.ShapeFix import ShapeFix_Shape, ShapeFix_Solid
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
-from OCP.TopAbs import TopAbs_SHELL
+from OCP.TopAbs import TopAbs_SHELL, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 
@@ -240,14 +240,27 @@ def signed_volume(shape: TopoDS_Shape) -> float:
     return float(props.Mass())
 
 
+def has_solid(shape: TopoDS_Shape) -> bool:
+    """True when ``shape`` contains at least one solid.
+
+    A mesh with holes can sew into an open shell. BRepCheck calls that
+    shell valid, and it can have a positive volume, but it is not a solid.
+    """
+    if shape is None or shape.IsNull():
+        return False
+    exp = TopExp_Explorer(shape, TopAbs_SOLID)
+    return exp.More()
+
+
 def orient_solid(shape: TopoDS_Shape):
     """Return ``shape`` with a positive signed volume.
 
     A reversed solid is the same geometry with the shell turned outward.
-    None means the shape is empty, invalid, or stays non-positive after
-    that flip, and the caller must not write it.
+    None means the shape is empty, invalid, holds no solid (an open shell
+    from a mesh with holes), or stays non-positive after that flip, and
+    the caller must not write it.
     """
-    if shape is None or shape.IsNull() or not is_valid(shape):
+    if shape is None or shape.IsNull() or not is_valid(shape) or not has_solid(shape):
         return None
     volume = signed_volume(shape)
     if volume > 0.0:

@@ -11,6 +11,7 @@ from mesh2cad.fit import fit_cylinder, fit_plane, fit_sphere, refine_sphere
 from mesh2cad.io import add_noise
 from parts import cube, to_mesh
 import numpy as np
+import trimesh
 
 
 def test_fit_plane():
@@ -396,3 +397,42 @@ def test_convert_prints_no_step_transfer_banner(tmp_path, capsys):
     out = capsys.readouterr()
     assert out.out.startswith("wrote ")
     assert "Statistics on Transfer" not in out.err
+
+
+def _box_with_missing_face(tmp_path):
+    """A closed box with a few faces removed, so it cannot bound a solid."""
+    mesh = trimesh.creation.box((40, 30, 6)).subdivide().subdivide()
+    mesh.update_faces(np.arange(len(mesh.faces)) >= 6)
+    mesh.remove_unreferenced_vertices()
+    assert not mesh.is_watertight
+    stl = tmp_path / "open_box.stl"
+    mesh.export(str(stl))
+    return stl
+
+
+def test_open_mesh_that_sews_to_a_shell_is_not_written_as_a_solid(tmp_path, capsys):
+    stl = _box_with_missing_face(tmp_path)
+    out = tmp_path / "open_box.step"
+    assert main(["convert", str(stl), "-o", str(out)]) == 1
+    err = capsys.readouterr().err
+    assert "STEP write refused" in err and "Traceback" not in err
+    assert not out.exists()
+
+
+def test_report_does_not_call_an_open_shell_a_valid_solid(tmp_path, capsys):
+    stl = _box_with_missing_face(tmp_path)
+    assert main(["report", str(stl), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["input"]["watertight"] is False
+    assert report["output"]["valid_solid"] is False
+
+
+def test_two_separate_bodies_still_write_step(tmp_path):
+    a = to_mesh(cube())
+    b = a.copy()
+    b.apply_translation((40.0, 0.0, 0.0))
+    stl = tmp_path / "two.stl"
+    trimesh.util.concatenate([a, b]).export(str(stl))
+    out = tmp_path / "two.step"
+    assert main(["convert", str(stl), "-o", str(out)]) == 0
+    assert out.read_text().count("MANIFOLD_SOLID_BREP") == 2

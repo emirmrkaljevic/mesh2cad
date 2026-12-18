@@ -17,6 +17,8 @@ from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 
+from .brep import has_solid as brep_has_solid
+
 
 def face_types(shape) -> dict:
     c = Counter()
@@ -88,7 +90,8 @@ def build_report(src: trimesh.Trimesh, shape, regions, valid: bool, ref=None) ->
         "regions": {"count": len(regions),
                     "by_type": dict(Counter(r.surface.kind if r.surface else "faceted" for r in regions))},
         "area_fraction": {k: v / total for k, v in fitted.items()},
-        "output": {"faces": face_types(shape), "valid_solid": valid, "volume": vout},
+        "output": {"faces": face_types(shape), "valid_solid": bool(valid and brep_has_solid(shape)),
+                    "volume": vout},
         "volume_error_pct": float(abs(vout - vin) / vin * 100) if vin == vin and vin > 0 else None,
         "deviation": deviation(target, out_mesh),
     }
