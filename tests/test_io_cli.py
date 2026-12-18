@@ -436,3 +436,19 @@ def test_two_separate_bodies_still_write_step(tmp_path):
     out = tmp_path / "two.step"
     assert main(["convert", str(stl), "-o", str(out)]) == 0
     assert out.read_text().count("MANIFOLD_SOLID_BREP") == 2
+
+
+def test_cli_convert_refuses_non_step_output_path(tmp_path, capsys):
+    stl = _cube_stl(tmp_path)
+    script = tmp_path / "keep.py"
+    script.write_text("# keep\n")
+    for target in (script, tmp_path / "other.stl", tmp_path / "out.txt"):
+        assert main(["convert", str(stl), "-o", str(target)]) == 1
+        err = capsys.readouterr().err
+        assert "STEP output must be a .step or .stp file" in err and "Traceback" not in err
+    assert script.read_text() == "# keep\n"
+    assert not (tmp_path / "other.stl").exists()
+    assert not (tmp_path / "out.txt").exists()
+    stp = tmp_path / "ok.STP"
+    assert main(["convert", str(stl), "-o", str(stp)]) == 0
+    assert stp.exists() and "ISO-10303-21;" in stp.read_text()

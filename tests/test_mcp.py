@@ -118,3 +118,18 @@ def test_mcp_convert_returns_error_when_step_write_is_refused(tmp_path):
     data = _call("convert", {"input_path": str(one), "output_path": str(tmp_path / "one.step")})
     assert "STEP write refused" in data["error"]
     assert not (tmp_path / "one.step").exists()
+
+
+def test_mcp_convert_refuses_non_step_output_path(tmp_path):
+    stl = tmp_path / "c.stl"
+    to_mesh(cube()).export(stl)
+    keep = tmp_path / "keep.py"
+    keep.write_text("# keep\n")
+    for target in (keep, tmp_path / "other.stl"):
+        err = _call("convert", {"input_path": str(stl), "output_path": str(target)})
+        assert "STEP output must be a .step or .stp file" in err["error"]
+    assert keep.read_text() == "# keep\n"
+    assert not (tmp_path / "other.stl").exists()
+    stp = tmp_path / "ok.stp"
+    ok = _call("convert", {"input_path": str(stl), "output_path": str(stp)})
+    assert "error" not in ok and stp.exists()

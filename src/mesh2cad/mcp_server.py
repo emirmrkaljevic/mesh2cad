@@ -15,13 +15,13 @@ mcp = _Server("mesh2cad")
 
 
 def _bad_input(input_path: str, tol: float | None = None, output_path: str | None = None, *,
-               script_output: bool = False) -> str | None:
+               script_output: bool = False, step_output: bool = False) -> str | None:
     """Plain message for a missing or damaged mesh, a bad tolerance, or an
     output path that cannot be written, so a tool returns an error instead of
     raising a traceback at the agent."""
     from .cli import (
         _check_mesh_input, _check_not_input, _check_output_path,
-        _check_script_output_path, _CliError,
+        _check_script_output_path, _check_step_output_path, _CliError,
     )
     from .convert import check_tol
     try:
@@ -30,6 +30,8 @@ def _bad_input(input_path: str, tol: float | None = None, output_path: str | Non
         if output_path is not None:
             _check_output_path(output_path)
             _check_not_input(output_path, input_path)
+            if step_output:
+                _check_step_output_path(output_path)
             if script_output:
                 _check_script_output_path(output_path)
     except (_CliError, ValueError) as exc:
@@ -53,7 +55,7 @@ def convert(input_path: str, output_path: str | None = None, tol: float | None =
     """
     from .convert import convert_file
     out = output_path or str(Path(input_path).with_suffix(".step"))
-    if (err := _bad_input(input_path, tol, out)):
+    if (err := _bad_input(input_path, tol, out, step_output=True)):
         return {"error": err}
     try:
         r = convert_file(input_path, out, tol=tol, cylinders=cylinders, spheres=spheres, cones=cones).report
