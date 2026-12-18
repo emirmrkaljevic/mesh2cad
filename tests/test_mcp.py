@@ -61,3 +61,12 @@ def test_mcp_report_and_output_errors(tmp_path):
     assert stl.stat().st_size > 100
     nodir = _call("to_openscad", {"input_path": str(stl), "output_path": str(tmp_path / "no" / "c.scad")})
     assert "output directory does not exist" in nodir["error"]
+
+
+def test_mcp_params_binary_and_directory_return_error(tmp_path):
+    stl = tmp_path / "c.stl"
+    to_mesh(cube()).export(stl)
+    assert "not a script mesh2cad generated" in _call("list_params", {"script_path": str(stl)})["error"]
+    assert "not a script mesh2cad generated" in _call("edit_params", {"script_path": str(stl), "changes": {"base_x": 1}})["error"]
+    assert "script path is a directory" in _call("list_params", {"script_path": str(tmp_path)})["error"]
+    assert "script path is a directory" in _call("edit_params", {"script_path": str(tmp_path), "changes": {"base_x": 1}})["error"]

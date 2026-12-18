@@ -248,9 +248,19 @@ def format_report(info: dict) -> str:
 
 def load(path: str) -> Script:
     file = Path(path)
+    if file.is_dir():
+        raise ParamError(f"script path is a directory: {path}")
     if not file.is_file():
         raise ParamError(f"no such file: {path}")
-    text = file.read_text(encoding="utf-8")
+    try:
+        text = file.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ParamError(
+            "this is not a script mesh2cad generated. "
+            "params and edit only change scripts mesh2cad wrote."
+        ) from exc
+    except OSError as exc:
+        raise ParamError(f"could not read script {path}: {exc}") from exc
     if _HEADER not in text:
         raise ParamError(
             "this is not a script mesh2cad generated. "

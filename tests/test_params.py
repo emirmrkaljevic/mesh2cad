@@ -705,3 +705,19 @@ def test_edit_output_script_does_not_replace_a_mesh_or_step(tmp_path, capsys):
         assert main(["edit", str(script), "--set", "base_x=+1",
                      "--output-script", str(tmp_path / name)]) == 0
         assert (tmp_path / name).is_file()
+
+
+def test_params_and_edit_reject_binary_file_or_directory(tmp_path, capsys):
+    stl = _mesh(tmp_path, cube, "cube")
+    assert main(["params", str(stl)]) == 2
+    err = capsys.readouterr().err
+    assert "not a script mesh2cad generated" in err and "Traceback" not in err
+    assert main(["edit", str(stl), "--set", "base_x=+1"]) == 2
+    err = capsys.readouterr().err
+    assert "not a script mesh2cad generated" in err and "Traceback" not in err
+    assert main(["params", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "script path is a directory" in err and "Traceback" not in err
+    assert main(["edit", str(tmp_path), "--set", "base_x=+1"]) == 2
+    err = capsys.readouterr().err
+    assert "script path is a directory" in err and "Traceback" not in err
