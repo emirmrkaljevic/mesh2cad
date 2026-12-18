@@ -16,6 +16,7 @@ class _CliError(Exception):
 
 _MESH_SUFFIXES = (".stl", ".obj", ".ply")
 _STEP_SUFFIXES = (".step", ".stp")
+_REPORT_SUFFIXES = (".json", ".md")
 _SOLID_SUFFIXES = (".stl", ".obj", ".ply", ".step", ".stp")
 
 
@@ -79,6 +80,12 @@ def _check_script_output_path(path: str) -> None:
     suffix = Path(path).suffix.lower()
     if suffix in _SOLID_SUFFIXES:
         raise _CliError(f"script output cannot be a {suffix} file: {path}. Nothing was written.")
+
+
+def _check_report_output_path(path: str) -> None:
+    """Report output must end in .json or .md so it does not overwrite another file type."""
+    if Path(path).suffix.lower() not in _REPORT_SUFFIXES:
+        raise _CliError(f"report output must be a .json or .md file: {path}. Nothing was written.")
 
 
 def _check_distinct_outputs(paths: list[str]) -> None:
@@ -147,8 +154,12 @@ def _convert_checked(a) -> int:
         _check_output_path(out)
         _check_not_input(out, a.input)
     _check_distinct_outputs(outputs)
+    if a.report and not writes_step:
+        raise _CliError("--report needs STEP output (pass -o OUT.step or drop script-only flags). Nothing was written.")
     if step_out:
         _check_step_output_path(step_out)
+    if a.report:
+        _check_report_output_path(a.report)
     for out in (a.cadquery, a.openscad, a.freecad):
         if out:
             _check_script_output_path(out)

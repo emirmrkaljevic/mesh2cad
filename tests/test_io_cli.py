@@ -452,3 +452,23 @@ def test_cli_convert_refuses_non_step_output_path(tmp_path, capsys):
     stp = tmp_path / "ok.STP"
     assert main(["convert", str(stl), "-o", str(stp)]) == 0
     assert stp.exists() and "ISO-10303-21;" in stp.read_text()
+
+
+def test_cli_report_flag_checks_suffix_and_requires_step_output(tmp_path, capsys):
+    stl = _cube_stl(tmp_path)
+    step = tmp_path / "out.step"
+    bad_rep = tmp_path / "rep.stl"
+    assert main(["convert", str(stl), "-o", str(step), "--report", str(bad_rep)]) == 1
+    err = capsys.readouterr().err
+    assert "report output must be a .json or .md file" in err and "Traceback" not in err
+    assert not step.exists() and not bad_rep.exists()
+
+    script = tmp_path / "box.py"
+    rep = tmp_path / "rep.json"
+    assert main(["convert", str(stl), "--cadquery", str(script), "--report", str(rep)]) == 1
+    err = capsys.readouterr().err
+    assert "--report needs STEP output" in err and "Traceback" not in err
+    assert not script.exists() and not rep.exists()
+
+    assert main(["convert", str(stl), "--cadquery", str(script), "-o", str(step), "--report", str(rep)]) == 0
+    assert script.exists() and step.exists() and json.loads(rep.read_text())["output"]["valid_solid"] is True
