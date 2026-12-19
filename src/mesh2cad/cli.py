@@ -18,6 +18,7 @@ _MESH_SUFFIXES = (".stl", ".obj", ".ply")
 _STEP_SUFFIXES = (".step", ".stp")
 _REPORT_SUFFIXES = (".json", ".md")
 _SOLID_SUFFIXES = (".stl", ".obj", ".ply", ".step", ".stp")
+_SCRIPT_SUFFIXES = {"cadquery": ".py", "openscad": ".scad", "freecad": ".fcmacro"}
 
 
 def _check_mesh_input(path: str):
@@ -76,11 +77,14 @@ def _check_step_output_path(path: str) -> None:
         raise _CliError(f"STEP output must be a .step or .stp file: {path}. Nothing was written.")
 
 
-def _check_script_output_path(path: str) -> None:
-    """Script writers output source text, so they must not overwrite a mesh or STEP file."""
+def _check_script_output_path(path: str, kind: str | None = None) -> None:
+    """Script writers output source text, so they must not overwrite a mesh, STEP, or another backend's script."""
     suffix = Path(path).suffix.lower()
     if suffix in _SOLID_SUFFIXES:
         raise _CliError(f"script output cannot be a {suffix} file: {path}. Nothing was written.")
+    if kind and suffix in _SCRIPT_SUFFIXES.values() and suffix != _SCRIPT_SUFFIXES[kind]:
+        expected = _SCRIPT_SUFFIXES[kind]
+        raise _CliError(f"{kind} output cannot be a {suffix} file (expected {expected}): {path}. Nothing was written.")
 
 
 def _check_report_output_path(path: str) -> None:
@@ -163,9 +167,9 @@ def _convert_checked(a) -> int:
         _check_step_output_path(step_out)
     if a.report:
         _check_report_output_path(a.report)
-    for out in (a.cadquery, a.openscad, a.freecad):
+    for kind, out in (("cadquery", a.cadquery), ("openscad", a.openscad), ("freecad", a.freecad)):
         if out:
-            _check_script_output_path(out)
+            _check_script_output_path(out, kind)
     scripts: dict[str, dict] = {}
     for kind, path in (("cadquery", a.cadquery), ("openscad", a.openscad), ("freecad", a.freecad)):
         if not path:

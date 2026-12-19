@@ -156,3 +156,17 @@ def test_mcp_loads_input_mesh_once(tmp_path, monkeypatch):
     calls = 0
     rep = _call("report", {"input_path": str(stl)})
     assert "mesh2cad fidelity report" in rep and calls == 1
+
+
+def test_mcp_script_writers_refuse_mismatched_script_suffixes(tmp_path):
+    stl = tmp_path / "c.stl"
+    to_mesh(cube()).export(stl)
+    keep = tmp_path / "keep.scad"
+    keep.write_text("// keep\n")
+    err = _call("to_cadquery", {"input_path": str(stl), "output_path": str(keep)})
+    assert "cadquery output cannot be a .scad file" in err["error"]
+    assert keep.read_text() == "// keep\n"
+    err2 = _call("to_openscad", {"input_path": str(stl), "output_path": str(tmp_path / "out.py")})
+    assert "openscad output cannot be a .py file" in err2["error"]
+    err3 = _call("to_freecad", {"input_path": str(stl), "output_path": str(tmp_path / "out.py")})
+    assert "freecad output cannot be a .py file" in err3["error"]

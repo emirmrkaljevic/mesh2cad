@@ -513,3 +513,20 @@ def test_cli_loads_input_mesh_once(tmp_path, monkeypatch):
     calls = 0
     assert main(["report", str(stl)]) == 0
     assert calls == 1
+
+
+def test_cli_script_writers_refuse_mismatched_script_suffixes(tmp_path, capsys):
+    stl = _cube_stl(tmp_path)
+    keep_scad = tmp_path / "keep.scad"
+    keep_scad.write_text("// keep\n")
+    assert main(["convert", str(stl), "--cadquery", str(keep_scad)]) == 1
+    assert "cadquery output cannot be a .scad file" in capsys.readouterr().err
+    assert keep_scad.read_text() == "// keep\n"
+
+    assert main(["convert", str(stl), "--openscad", str(tmp_path / "out.py")]) == 1
+    assert "openscad output cannot be a .py file" in capsys.readouterr().err
+    assert not (tmp_path / "out.py").exists()
+
+    assert main(["convert", str(stl), "--freecad", str(tmp_path / "out.scad")]) == 1
+    assert "freecad output cannot be a .scad file" in capsys.readouterr().err
+    assert not (tmp_path / "out.scad").exists()
