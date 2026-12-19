@@ -1116,6 +1116,39 @@ def _check_combined_bosses(script: Script, scalars, solids, mode: str) -> None:
         )
 
 
+def _side_wall_span(outline, code: int, wall: float, along: float, hole_r: float) -> float | None:
+    """Minimum solid thickness behind a side boss wall across its coaxial hole."""
+    count = len(outline)
+    fixed = 1 if abs(code) == 1 else 0
+    vary = 0 if abs(code) == 1 else 1
+    samples = [along]
+    if hole_r > 1e-6:
+        offset = max(0.0, hole_r - 1e-4)
+        samples.extend([along - offset, along + offset])
+    spans: list[float] = []
+    for at in samples:
+        hits: list[float] = []
+        for i in range(count):
+            p = outline[i]
+            q = outline[(i + 1) % count]
+            a, b = float(p[fixed]), float(q[fixed])
+            if abs(a - b) < 1e-9:
+                continue
+            if (a <= at < b) or (b <= at < a):
+                t = (at - a) / (b - a)
+                hits.append(float(p[vary]) + t * (float(q[vary]) - float(p[vary])))
+        hits.sort()
+        for i in range(0, len(hits) - 1, 2):
+            lo, hi = hits[i], hits[i + 1]
+            if code > 0 and abs(hi - wall) <= 1e-3:
+                spans.append(hi - lo)
+                break
+            if code < 0 and abs(lo - wall) <= 1e-3:
+                spans.append(hi - lo)
+                break
+    return min(spans) if spans else None
+
+
 def _check_side_bosses(scalars, solid) -> None:
     """Refuse a side boss whose circle leaves its wall, or whose direction is wrong."""
     from .extrude import side_wall_match
@@ -1176,6 +1209,19 @@ def _check_side_bosses(scalars, solid) -> None:
                         f"{top_name}={format_number(top)} does not fit: "
                         f"the boss circle leaves the side wall"
                     )
+            depth_name = f"boss_{idx}_hole_depth"
+            if depth_name in scalars and f"boss_{idx}_h" in scalars and _edge is not None:
+                hole_depth = float(scalars[depth_name])
+                boss_h = float(scalars[f"boss_{idx}_h"])
+                hole_r = float(scalars.get(f"boss_{idx}_hole_d", 0.0)) / 2.0
+                span = _side_wall_span(outline, code, float(_edge["coord"]), along, hole_r)
+                if span is not None:
+                    limit = boss_h + span
+                    if hole_depth >= limit - 1e-9:
+                        raise GeometryError(
+                            f"{depth_name}={format_number(hole_depth)} breaks through the far wall "
+                            f"(boss_{idx}_h + wall thickness is {format_number(limit)} mm)"
+                        )
             continue
         if reason == "z":
             raise GeometryError(

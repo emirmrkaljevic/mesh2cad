@@ -432,6 +432,8 @@ def test_edit_lists_and_checks_a_side_boss_hole(tmp_path):
         edit_script(str(script), {"boss_1_hole_d": 0})
     with pytest.raises(GeometryError, match="boss_1_hole_depth=-1.0 must be greater than 0"):
         edit_script(str(script), {"boss_1_hole_depth": -1})
+    with pytest.raises(GeometryError, match="boss_1_hole_depth=60.0 breaks through the far wall"):
+        edit_script(str(script), {"boss_1_hole_depth": 60})
 
 
 def test_hole_on_a_side_boss_that_is_not_coaxial_is_refused():
