@@ -513,6 +513,11 @@ def test_cli_loads_input_mesh_once(tmp_path, monkeypatch):
     calls = 0
     assert main(["report", str(stl)]) == 0
     assert calls == 1
+    calls = 0
+    assert main(["convert", str(stl), "--cadquery", str(tmp_path / "once.py"),
+                 "--openscad", str(tmp_path / "once.scad"),
+                 "-o", str(tmp_path / "both.step")]) == 0
+    assert calls == 1
 
 
 def test_cli_script_writers_refuse_mismatched_script_suffixes(tmp_path, capsys):

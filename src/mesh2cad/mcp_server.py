@@ -145,10 +145,11 @@ def to_cadquery(input_path: str, output_path: str | None = None, tol: float | No
     from .parametric import Unsupported
     from .convert import cadquery_file
     out = output_path or str(Path(input_path).with_suffix(".py"))
-    if (err := _bad_input(input_path, tol, out, script_output=True, script_kind="cadquery")):
+    err, mesh = _checked_input(input_path, tol, out, script_output=True, script_kind="cadquery")
+    if err:
         return {"error": err}
     try:
-        return cadquery_file(input_path, out, tol=tol)
+        return cadquery_file(input_path, out, tol=tol, mesh=mesh)
     except Unsupported as e:
         return {"error": str(e)}
 
@@ -180,10 +181,11 @@ def to_openscad(input_path: str, output_path: str | None = None, tol: float | No
     from .convert import openscad_file
     from .parametric import Unsupported
     out = output_path or str(Path(input_path).with_suffix(".scad"))
-    if (err := _bad_input(input_path, tol, out, script_output=True, script_kind="openscad")):
+    err, mesh = _checked_input(input_path, tol, out, script_output=True, script_kind="openscad")
+    if err:
         return {"error": err}
     try:
-        return openscad_file(input_path, out, tol=tol)
+        return openscad_file(input_path, out, tol=tol, mesh=mesh)
     except Unsupported as e:
         return {"error": str(e)}
 
@@ -218,10 +220,11 @@ def to_freecad(input_path: str, output_path: str | None = None, tol: float | Non
     from .convert import freecad_file
     from .parametric import Unsupported
     out = output_path or str(Path(input_path).with_suffix(".FCMacro"))
-    if (err := _bad_input(input_path, tol, out, script_output=True, script_kind="freecad")):
+    err, mesh = _checked_input(input_path, tol, out, script_output=True, script_kind="freecad")
+    if err:
         return {"error": err}
     try:
-        return freecad_file(input_path, out, tol=tol)
+        return freecad_file(input_path, out, tol=tol, mesh=mesh)
     except Unsupported as e:
         return {"error": str(e)}
 

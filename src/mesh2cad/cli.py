@@ -103,9 +103,9 @@ def _check_distinct_outputs(paths: list[str]) -> None:
         seen.append(path)
 
 
-def _script(kind: str, path: str, a) -> tuple[int, dict | None]:
+def _script(kind: str, path: str, a, mesh=None) -> tuple[int, dict | None]:
     from .parametric import Unsupported
-    kw = dict(tol=a.tol, cylinders=not a.no_cylinders, spheres=not a.no_spheres, cones=not a.no_cones)
+    kw = dict(tol=a.tol, cylinders=not a.no_cylinders, spheres=not a.no_spheres, cones=not a.no_cones, mesh=mesh)
     if kind == "cadquery":
         from .convert import cadquery_file as write
         label, missing = "CadQuery", " (install cadquery to verify)"
@@ -136,7 +136,6 @@ def _check_tol(a) -> None:
 
 
 def _convert(a) -> int:
-    from .convert import convert_file
     try:
         _check_tol(a)
         return _convert_checked(a)
@@ -174,7 +173,7 @@ def _convert_checked(a) -> int:
     for kind, path in (("cadquery", a.cadquery), ("openscad", a.openscad), ("freecad", a.freecad)):
         if not path:
             continue
-        rc, info = _script(kind, path, a)
+        rc, info = _script(kind, path, a, mesh)
         if rc:
             return rc
         if info is not None:

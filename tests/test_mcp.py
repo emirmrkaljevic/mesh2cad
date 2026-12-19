@@ -156,6 +156,10 @@ def test_mcp_loads_input_mesh_once(tmp_path, monkeypatch):
     calls = 0
     rep = _call("report", {"input_path": str(stl)})
     assert "mesh2cad fidelity report" in rep and calls == 1
+    for tool, suffix in (("to_cadquery", ".py"), ("to_openscad", ".scad"), ("to_freecad", ".FCMacro")):
+        calls = 0
+        res = _call(tool, {"input_path": str(stl), "output_path": str(tmp_path / ("once" + suffix))})
+        assert "error" not in res and calls == 1
 
 
 def test_mcp_script_writers_refuse_mismatched_script_suffixes(tmp_path):

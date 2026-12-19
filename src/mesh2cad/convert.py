@@ -180,7 +180,7 @@ def _script_parameters(code: str) -> dict:
     return params
 
 
-def _parametric_script(src: str, emit, tol: float | None, **kw):
+def _parametric_script(src: str, emit, tol: float | None, *, mesh: trimesh.Trimesh | None = None, **kw):
     """Fit ``src`` and emit a parametric script, retrying tighter tolerances.
 
     ``emit(mesh, regions, tol, source=...)`` returns ``(code, check)`` and
@@ -191,7 +191,7 @@ def _parametric_script(src: str, emit, tol: float | None, **kw):
 
     from .parametric import Unsupported
     check_tol(tol)
-    m = clean(load_mesh(src))
+    m = clean(load_mesh(src) if mesh is None else mesh)
     # without an explicit tol, also try tighter fits: small cones and holes on
     # clean meshes are often lost at the default 0.1% of the bbox diagonal
     tols = [tol] if tol is not None else [f * 1e-3 * m.scale for f in (1.0, 0.4, 0.2)]
