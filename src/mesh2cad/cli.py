@@ -98,7 +98,7 @@ def _check_distinct_outputs(paths: list[str]) -> None:
         seen.append(path)
 
 
-def _script(kind: str, path: str, a) -> int:
+def _script(kind: str, path: str, a) -> tuple[int, dict | None]:
     from .parametric import Unsupported
     kw = dict(tol=a.tol, cylinders=not a.no_cylinders, spheres=not a.no_spheres, cones=not a.no_cones)
     if kind == "cadquery":
@@ -114,11 +114,12 @@ def _script(kind: str, path: str, a) -> int:
         info = write(a.input, path, **kw)
     except Unsupported as e:
         print(f"cannot write {label} script: {e}", file=sys.stderr)
-        return 2
-    q = info["check"]
-    chk = f" max_dev={q['max_deviation']:.4f}" if q else missing
-    print(f"wrote {path}  params={len(info['parameters'])}{chk}")
-    return 0
+        return 2, None
+    if not a.json:
+        q = info["check"]
+        chk = f" max_dev={q['max_deviation']:.4f}" if q else missing
+        print(f"wrote {path}  params={len(info['parameters'])}{chk}")
+    return 0, info
 
 
 def _check_tol(a) -> None:
@@ -163,24 +164,20 @@ def _convert_checked(a) -> int:
     for out in (a.cadquery, a.openscad, a.freecad):
         if out:
             _check_script_output_path(out)
-    if a.cadquery:
-        rc = _script("cadquery", a.cadquery, a)
+    scripts: dict[str, dict] = {}
+    for kind, path in (("cadquery", a.cadquery), ("openscad", a.openscad), ("freecad", a.freecad)):
+        if not path:
+            continue
+        rc, info = _script(kind, path, a)
         if rc:
             return rc
-        if not a.output and not a.openscad and not a.freecad:
-            return 0
-    if a.openscad:
-        rc = _script("openscad", a.openscad, a)
-        if rc:
-            return rc
-        if not a.output and not a.freecad:
-            return 0
-    if a.freecad:
-        rc = _script("freecad", a.freecad, a)
-        if rc:
-            return rc
-        if not a.output:
-            return 0
+        if info is not None:
+            scripts[kind] = info
+    if not writes_step:
+        if a.json:
+            payload = next(iter(scripts.values())) if len(scripts) == 1 else {"scripts": scripts}
+            print(json.dumps(payload, indent=2))
+        return 0
     from .report import dumps, to_markdown
     out = a.output or str(Path(a.input).with_suffix(".step"))
     res = convert_file(a.input, out, tol=a.tol, cylinders=not a.no_cylinders,
@@ -190,7 +187,8 @@ def _convert_checked(a) -> int:
         p = Path(a.report)
         p.write_text(to_markdown(r) if p.suffix.lower() == ".md" else dumps(r))
     if a.json:
-        print(dumps(r))
+        out_r = {**r, "scripts": scripts} if scripts else r
+        print(dumps(out_r))
     else:
         d = r["deviation"]
         print(f"wrote {out}  [{r['method']}] faces={r['output']['faces']} "

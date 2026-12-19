@@ -34,7 +34,7 @@ mesh2cad convert plate.stl --freecad plate.FCMacro
 
 `--tol` is about the noise or accuracy of the mesh, in model units. The default is 0.1% of the bounding-box diagonal.
 
-`--report` writes a fidelity report. A `.md` path is Markdown. Any other suffix is JSON. `--json` prints the full report as JSON. Without `--json`, the command prints one line: the output path, the method, the face count, whether the solid is valid, and the Hausdorff and RMS deviation.
+`--report` writes a fidelity report (`.json` or `.md`) when STEP output is written. `--json` prints JSON to stdout: the fidelity report for STEP conversion, the script info (`output_path`, `parameters`, `check`) for a single script flag, or `scripts` alongside the report when both are requested. Without `--json`, the command prints one line: the output path, the method, the face count, whether the solid is valid, and the Hausdorff and RMS deviation.
 
 The report records the method (`exact`, `faceted-hybrid`, or `faceted`), face types, solid validity, two-sided Hausdorff and RMS deviation, volume error, and the percent of area per surface type.
 

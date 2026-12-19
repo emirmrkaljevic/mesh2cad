@@ -472,3 +472,25 @@ def test_cli_report_flag_checks_suffix_and_requires_step_output(tmp_path, capsys
 
     assert main(["convert", str(stl), "--cadquery", str(script), "-o", str(step), "--report", str(rep)]) == 0
     assert script.exists() and step.exists() and json.loads(rep.read_text())["output"]["valid_solid"] is True
+
+
+def test_cli_convert_json_with_script_flags(tmp_path, capsys):
+    stl = _cube_stl(tmp_path)
+    cq = tmp_path / "cube.py"
+    assert main(["convert", str(stl), "--cadquery", str(cq), "--json"]) == 0
+    single = json.loads(capsys.readouterr().out)
+    assert single["output_path"] == str(cq)
+    assert set(single["parameters"]) >= {"base_x", "base_y", "base_t"}
+    assert "check" in single
+
+    scad = tmp_path / "cube.scad"
+    assert main(["convert", str(stl), "--cadquery", str(cq), "--openscad", str(scad), "--json"]) == 0
+    multi = json.loads(capsys.readouterr().out)
+    assert set(multi["scripts"]) == {"cadquery", "openscad"}
+    assert multi["scripts"]["openscad"]["output_path"] == str(scad)
+
+    step = tmp_path / "cube.step"
+    assert main(["convert", str(stl), "--cadquery", str(cq), "-o", str(step), "--json"]) == 0
+    both = json.loads(capsys.readouterr().out)
+    assert both["output"]["valid_solid"] is True
+    assert both["scripts"]["cadquery"]["output_path"] == str(cq)
