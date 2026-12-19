@@ -701,10 +701,17 @@ def test_edit_output_script_does_not_replace_a_mesh_or_step(tmp_path, capsys):
     assert Path(stl).read_bytes() == before
     assert step.read_text() == "ISO-10303-21;"
     assert not (tmp_path / "X.STP").exists()
-    for name in ("copy.py", "copy.scad", "copy.FCMacro", "copy"):
+    for name in ("copy.py", "copy"):
         assert main(["edit", str(script), "--set", "base_x=+1",
                      "--output-script", str(tmp_path / name)]) == 0
         assert (tmp_path / name).is_file()
+    for bad in ("copy.scad", "copy.FCMacro"):
+        target = tmp_path / bad
+        assert main(["edit", str(script), "--set", "base_x=+1",
+                     "--output-script", str(target)]) == 2
+        err = capsys.readouterr().err
+        assert "--output-script for cadquery cannot be a" in err
+        assert not target.exists()
 
 
 def test_params_and_edit_reject_binary_file_or_directory(tmp_path, capsys):
@@ -755,3 +762,21 @@ def test_backend_prefers_generated_header_over_suffix(tmp_path):
     renamed.write_text(Path(script).read_text(encoding="utf-8"), encoding="utf-8")
     info = list_parameters(str(renamed))
     assert info["backend"] == "cadquery"
+
+
+def test_edit_output_script_refuses_mismatched_suffix_and_colliding_output(tmp_path):
+    stl = _mesh(tmp_path, cube, "cube")
+    scad = _script(tmp_path, stl, "openscad")
+    keep = tmp_path / "keep.py"
+    keep.write_text("# keep\n", encoding="utf-8")
+    with pytest.raises(ParamError, match="--output-script for openscad cannot be a \\.py file"):
+        edit_script(str(scad), {"base_x": "+1"}, output_script=str(keep))
+    assert keep.read_text(encoding="utf-8") == "# keep\n"
+
+    cq_script = _script(tmp_path, stl, "cadquery")
+    renamed = tmp_path / "renamed.step"
+    renamed.write_text(Path(cq_script).read_text(encoding="utf-8"), encoding="utf-8")
+    before = renamed.read_text(encoding="utf-8")
+    with pytest.raises(ParamError, match="output path is the input script"):
+        edit_script(str(renamed), {"base_x": "+1"}, output_path=str(renamed))
+    assert renamed.read_text(encoding="utf-8") == before

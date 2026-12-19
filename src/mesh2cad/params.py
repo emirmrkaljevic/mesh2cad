@@ -150,13 +150,17 @@ def edit_script(path: str, changes: dict, output_path: str | None = None, *,
     written = _script_destination(path, in_place, output_script)
     if output_script is not None and not in_place:
         _check_writable_location(output_script, "output script")
-        _check_script_suffix(output_script)
+        _check_script_suffix(output_script, backend)
     dest = output_path
     if dest is None and default_render and _backend_available(backend):
         dest = str(_default_render_path(path, backend))
     if dest is not None:
         _check_writable_location(dest, "output")
         _check_suffix(backend, dest)
+        if _same_path(dest, path):
+            raise ParamError(f"output path is the input script: {dest}. Nothing was written.")
+        if written is not None and _same_path(dest, str(written)):
+            raise ParamError(f"output and script point to the same file: {dest}. Nothing was written.")
         if not _backend_available(backend):
             raise ParamError(_missing_backend(backend) + " Nothing was written.")
     report = {
@@ -1693,14 +1697,31 @@ def _check_writable_location(path: str, what: str) -> None:
 
 
 _SOLID_SUFFIXES = (".stl", ".obj", ".ply", ".step", ".stp")
+_SCRIPT_SUFFIXES = {"cadquery": ".py", "openscad": ".scad", "freecad": ".fcmacro"}
 
 
-def _check_script_suffix(path: str) -> None:
-    """--output-script writes source text, so it must not replace a mesh or STEP file."""
+def _same_path(a: str, b: str) -> bool:
+    try:
+        pa, pb = Path(a), Path(b)
+        if pa.exists() and pb.exists():
+            return pa.samefile(pb)
+        return pa.resolve() == pb.resolve()
+    except OSError:
+        return False
+
+
+def _check_script_suffix(path: str, backend: str | None = None) -> None:
+    """--output-script writes source text, so it must not replace a mesh, STEP, or another backend's script."""
     suffix = Path(path).suffix.lower()
     if suffix in _SOLID_SUFFIXES:
         raise ParamError(
             f"--output-script writes a script, not a {suffix} file: {path}. Nothing was written."
+        )
+    if backend and suffix in _SCRIPT_SUFFIXES.values() and suffix != _SCRIPT_SUFFIXES[backend]:
+        expected = _SCRIPT_SUFFIXES[backend]
+        raise ParamError(
+            f"--output-script for {backend} cannot be a {suffix} file (expected {expected}): "
+            f"{path}. Nothing was written."
         )
 
 
