@@ -14,11 +14,9 @@ except ImportError:  # mcp 1.x
 mcp = _Server("mesh2cad")
 
 
-def _bad_input(input_path: str, tol: float | None = None, output_path: str | None = None, *,
-               script_output: bool = False, step_output: bool = False) -> str | None:
-    """Plain message for a missing or damaged mesh, a bad tolerance, or an
-    output path that cannot be written, so a tool returns an error instead of
-    raising a traceback at the agent."""
+def _checked_input(input_path: str, tol: float | None = None, output_path: str | None = None, *,
+                   script_output: bool = False, step_output: bool = False):
+    """Validate inputs and return (error, mesh) so the mesh is loaded once."""
     from .cli import (
         _check_mesh_input, _check_not_input, _check_output_path,
         _check_script_output_path, _check_step_output_path, _CliError,
@@ -26,7 +24,7 @@ def _bad_input(input_path: str, tol: float | None = None, output_path: str | Non
     from .convert import check_tol
     try:
         check_tol(tol)
-        _check_mesh_input(input_path)
+        mesh = _check_mesh_input(input_path)
         if output_path is not None:
             _check_output_path(output_path)
             _check_not_input(output_path, input_path)
@@ -35,8 +33,19 @@ def _bad_input(input_path: str, tol: float | None = None, output_path: str | Non
             if script_output:
                 _check_script_output_path(output_path)
     except (_CliError, ValueError) as exc:
-        return str(exc)
-    return None
+        return str(exc), None
+    return None, mesh
+
+
+def _bad_input(input_path: str, tol: float | None = None, output_path: str | None = None, *,
+               script_output: bool = False, step_output: bool = False) -> str | None:
+    """Plain message for a missing or damaged mesh, a bad tolerance, or an
+    output path that cannot be written, so a tool returns an error instead of
+    raising a traceback at the agent."""
+    err, _mesh = _checked_input(
+        input_path, tol, output_path, script_output=script_output, step_output=step_output
+    )
+    return err
 
 
 @mcp.tool()
@@ -53,12 +62,16 @@ def convert(input_path: str, output_path: str | None = None, tol: float | None =
         cones: also fit cones (chamfers, countersinks, tapered bosses).
     Returns the fidelity report (method, faces, deviation, volume error) and output path.
     """
-    from .convert import convert_file
+    from . import brep
+    from .convert import convert_mesh
     out = output_path or str(Path(input_path).with_suffix(".step"))
-    if (err := _bad_input(input_path, tol, out, step_output=True)):
+    err, mesh = _checked_input(input_path, tol, out, step_output=True)
+    if err:
         return {"error": err}
     try:
-        r = convert_file(input_path, out, tol=tol, cylinders=cylinders, spheres=spheres, cones=cones).report
+        res = convert_mesh(mesh, tol=tol, cylinders=cylinders, spheres=spheres, cones=cones)
+        brep.write_step(res.shape, out)
+        r = res.report
     except RuntimeError as exc:
         # a mesh that does not close into a solid is refused by the STEP writer
         if str(exc).startswith("STEP write"):
@@ -72,10 +85,10 @@ def analyze(input_path: str, tol: float | None = None, cylinders: bool = True,
             spheres: bool = True, cones: bool = True) -> dict:
     """Segment a mesh and report detected surfaces without writing STEP."""
     from .convert import convert_mesh
-    from .io import load_mesh
-    if (err := _bad_input(input_path, tol)):
+    err, mesh = _checked_input(input_path, tol)
+    if err:
         return {"error": err}
-    r = convert_mesh(load_mesh(input_path), tol=tol, cylinders=cylinders, spheres=spheres, cones=cones).report
+    r = convert_mesh(mesh, tol=tol, cylinders=cylinders, spheres=spheres, cones=cones).report
     return {"regions": r["regions"], "area_fraction": r["area_fraction"],
             "method": r["method"], "input": r["input"]}
 
@@ -85,11 +98,11 @@ def report(input_path: str, tol: float | None = None, cylinders: bool = True,
            spheres: bool = True, cones: bool = True) -> str:
     """Full Markdown fidelity report for converting this mesh."""
     from .convert import convert_mesh
-    from .io import load_mesh
     from .report import to_markdown
-    if (err := _bad_input(input_path, tol)):
+    err, mesh = _checked_input(input_path, tol)
+    if err:
         return f"error: {err}"
-    return to_markdown(convert_mesh(load_mesh(input_path), tol=tol, cylinders=cylinders,
+    return to_markdown(convert_mesh(mesh, tol=tol, cylinders=cylinders,
                                     spheres=spheres, cones=cones).report)
 
 

@@ -494,3 +494,22 @@ def test_cli_convert_json_with_script_flags(tmp_path, capsys):
     both = json.loads(capsys.readouterr().out)
     assert both["output"]["valid_solid"] is True
     assert both["scripts"]["cadquery"]["output_path"] == str(cq)
+
+
+def test_cli_loads_input_mesh_once(tmp_path, monkeypatch):
+    import mesh2cad.io as io_mod
+    stl = _cube_stl(tmp_path)
+    real = io_mod.load_mesh
+    calls = 0
+
+    def counted(path):
+        nonlocal calls
+        calls += 1
+        return real(path)
+
+    monkeypatch.setattr(io_mod, "load_mesh", counted)
+    assert main(["convert", str(stl), "-o", str(tmp_path / "once.step")]) == 0
+    assert calls == 1
+    calls = 0
+    assert main(["report", str(stl)]) == 0
+    assert calls == 1

@@ -20,7 +20,7 @@ _REPORT_SUFFIXES = (".json", ".md")
 _SOLID_SUFFIXES = (".stl", ".obj", ".ply", ".step", ".stp")
 
 
-def _check_mesh_input(path: str) -> None:
+def _check_mesh_input(path: str):
     """Reject an input the loader cannot turn into triangles, with a plain message.
 
     Without this the loader or the segmentation raises, and the command
@@ -41,6 +41,7 @@ def _check_mesh_input(path: str) -> None:
         raise _CliError(f"could not read mesh {path}: {exc}") from exc
     if len(m.faces) == 0:
         raise _CliError(f"mesh has no triangles: {path}")
+    return m
 
 
 def _check_output_path(path: str) -> None:
@@ -146,8 +147,9 @@ def _convert(a) -> int:
 
 
 def _convert_checked(a) -> int:
-    from .convert import convert_file
-    _check_mesh_input(a.input)
+    from . import brep
+    from .convert import convert_mesh
+    mesh = _check_mesh_input(a.input)
     writes_step = bool(a.output) or not (a.cadquery or a.openscad or a.freecad)
     step_out = a.output or (str(Path(a.input).with_suffix(".step")) if writes_step else None)
     outputs = [out for out in (a.cadquery, a.openscad, a.freecad, step_out, a.report) if out]
@@ -180,8 +182,9 @@ def _convert_checked(a) -> int:
         return 0
     from .report import dumps, to_markdown
     out = a.output or str(Path(a.input).with_suffix(".step"))
-    res = convert_file(a.input, out, tol=a.tol, cylinders=not a.no_cylinders,
+    res = convert_mesh(mesh, tol=a.tol, cylinders=not a.no_cylinders,
                        spheres=not a.no_spheres, cones=not a.no_cones)
+    brep.write_step(res.shape, out)
     r = res.report
     if a.report:
         p = Path(a.report)
@@ -198,15 +201,14 @@ def _convert_checked(a) -> int:
 
 def _report(a) -> int:
     from .convert import convert_mesh
-    from .io import load_mesh
     from .report import dumps, to_markdown
     try:
         _check_tol(a)
-        _check_mesh_input(a.input)
+        mesh = _check_mesh_input(a.input)
     except _CliError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    r = convert_mesh(load_mesh(a.input), tol=a.tol, cylinders=not a.no_cylinders,
+    r = convert_mesh(mesh, tol=a.tol, cylinders=not a.no_cylinders,
                      spheres=not a.no_spheres, cones=not a.no_cones).report
     print(dumps(r) if a.json else to_markdown(r), end="")
     return 0

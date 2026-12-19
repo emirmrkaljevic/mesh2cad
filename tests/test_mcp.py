@@ -133,3 +133,26 @@ def test_mcp_convert_refuses_non_step_output_path(tmp_path):
     stp = tmp_path / "ok.stp"
     ok = _call("convert", {"input_path": str(stl), "output_path": str(stp)})
     assert "error" not in ok and stp.exists()
+
+
+def test_mcp_loads_input_mesh_once(tmp_path, monkeypatch):
+    import mesh2cad.io as io_mod
+    stl = tmp_path / "c.stl"
+    to_mesh(cube()).export(stl)
+    real = io_mod.load_mesh
+    calls = 0
+
+    def counted(path):
+        nonlocal calls
+        calls += 1
+        return real(path)
+
+    monkeypatch.setattr(io_mod, "load_mesh", counted)
+    out = _call("convert", {"input_path": str(stl), "output_path": str(tmp_path / "c.step")})
+    assert "error" not in out and calls == 1
+    calls = 0
+    an = _call("analyze", {"input_path": str(stl)})
+    assert "error" not in an and calls == 1
+    calls = 0
+    rep = _call("report", {"input_path": str(stl)})
+    assert "mesh2cad fidelity report" in rep and calls == 1
