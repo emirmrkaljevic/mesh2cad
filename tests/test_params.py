@@ -732,3 +732,26 @@ def test_edit_default_render_path_directory_is_refused(tmp_path):
     with pytest.raises(ParamError, match="output is a directory"):
         edit_script(str(script), {"base_x": "+1"}, in_place=True, default_render=True)
     assert Path(script).read_text(encoding="utf-8") == before
+
+
+def test_edit_conflicting_script_destinations_refused_before_rendering(tmp_path):
+    stl = _mesh(tmp_path, cube, "cube")
+    script = _script(tmp_path, stl, "cadquery")
+    before = Path(script).read_text(encoding="utf-8")
+    step = tmp_path / "out.step"
+    other = tmp_path / "copy.py"
+    with pytest.raises(ParamError, match="pass only one of --in-place and --output-script"):
+        edit_script(str(script), {"base_x": "+1"}, output_path=str(step),
+                    in_place=True, output_script=str(other))
+    assert not step.exists()
+    assert not other.exists()
+    assert Path(script).read_text(encoding="utf-8") == before
+
+
+def test_backend_prefers_generated_header_over_suffix(tmp_path):
+    stl = _mesh(tmp_path, cube, "cube")
+    script = _script(tmp_path, stl, "cadquery")
+    renamed = tmp_path / "renamed.scad"
+    renamed.write_text(Path(script).read_text(encoding="utf-8"), encoding="utf-8")
+    info = list_parameters(str(renamed))
+    assert info["backend"] == "cadquery"
