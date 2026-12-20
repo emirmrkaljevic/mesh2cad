@@ -687,6 +687,13 @@ def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
                 f"{name}={format_number(value)} and boss_{idx}_top_r={format_number(top)} "
                 f"do not both fit in the boss height ({format_number(height)} mm)"
             )
+        for other in (f"boss_{idx}_chamfer", f"boss_{idx}_chamfer_h"):
+            chamf = scalars.get(other)
+            if chamf is not None and height is not None and value + float(chamf) >= height - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} and {other}={format_number(chamf)} "
+                    f"do not both fit in the boss height ({format_number(height)} mm)"
+                )
         return
     top_r = re.fullmatch(r"boss_(\d+)_top_r", name)
     if top_r:
@@ -725,8 +732,15 @@ def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
             )
     if suffix in ("chamfer", "chamfer_w") and diameter is not None and value >= diameter / 2.0:
         raise GeometryError(f"{name}={format_number(value)} is at least the boss radius")
-    if suffix in ("chamfer", "chamfer_h") and height is not None and value >= height:
-        raise GeometryError(f"{name}={format_number(value)} is at least the boss height")
+    if suffix in ("chamfer", "chamfer_h") and height is not None:
+        if value >= height - 1e-9:
+            raise GeometryError(f"{name}={format_number(value)} is at least the boss height")
+        base = scalars.get(f"boss_{idx}_fillet")
+        if base is not None and value + float(base) >= height - 1e-9:
+            raise GeometryError(
+                f"{name}={format_number(value)} and boss_{idx}_fillet={format_number(base)} "
+                f"do not both fit in the boss height ({format_number(height)} mm)"
+            )
 
 
 def _check_features(scalars: dict[str, float]) -> None:
@@ -1497,8 +1511,7 @@ def _check_overlaps(scalars) -> None:
             dist = math.hypot(xa - xb, ya - yb)
             if dist + 1e-6 >= ra + rb:
                 continue
-            if name_a == name_b:
-                raise GeometryError(f"{name_a} overlaps another hole of the same pattern")
+            if name_a == name_b:                raise GeometryError(f"{name_a} overlaps another hole of the same pattern")
             raise GeometryError(f"{name_a} overlaps {name_b}")
 
 
