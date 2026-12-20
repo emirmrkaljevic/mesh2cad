@@ -606,8 +606,6 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_scalar(name, value, param.kind, scalars)
     _check_features(scalars)
     _check_boss_blind_depth(script, scalars)
-    _check_cbore_depth(script, scalars)
-    _check_csk_depth(script, scalars)
     _check_outline_fillet(script, scalars)
     _check_extrude_draft(script, scalars)
     solids, mode = _solids(script, scalars)
@@ -618,6 +616,10 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_patterns(scalars, solids, mode)
         _check_slots(scalars, solids, mode)
         _check_overlaps(scalars)
+    # Depth limits come after the fit checks, so a countersink or counterbore
+    # that leaves its wall still says it does not fit.
+    _check_cbore_depth(script, scalars)
+    _check_csk_depth(script, scalars)
 
 
 def _check_scalar(name: str, value: float, kind: str, scalars: dict[str, float]) -> None:
