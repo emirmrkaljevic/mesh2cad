@@ -843,6 +843,13 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
         elif "cylindrical depth from the" in note and length is not None:
             limit = float(length)
             limit_note = f"extrude_len is {format_number(limit)} mm"
+        elif "base_t" in scalars:
+            axis = _hole_axis(idx, scalars, notes) or "Z"
+            span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
+            if span_key not in scalars:
+                continue
+            limit = float(scalars[span_key])
+            limit_note = f"{span_key} is {format_number(limit)} mm"
         else:
             continue
         tip = _drill_tip_height(scalars, idx)
