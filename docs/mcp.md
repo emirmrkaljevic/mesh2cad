@@ -21,7 +21,7 @@ A missing or unreadable mesh, a file that is not .stl, .obj or .ply, a `tol` tha
 
 `convert(input_path, output_path?, tol?, cylinders?, spheres?, cones?)`
 
-Converts an STL, OBJ, or PLY mesh into a STEP file with fitted planes, cylinders, spheres, cones, and constant-radius fillets. `output_path` is the STEP path. The default is the input path with a `.step` suffix. `tol` is the fit tolerance in model units, about the mesh noise. The default is 0.1% of the bounding-box diagonal. `cylinders`, `spheres`, and `cones` turn those fits on or off. The result is the fidelity report (method, faces, deviation, volume error) and the output path.
+Converts an STL, OBJ, or PLY mesh into a STEP file with fitted planes, cylinders, spheres, cones, and constant-radius fillets. `output_path` is the STEP path. The default is the input path with a `.step` suffix. `tol` is the fit tolerance in model units, about the mesh noise. The default is 0.1% of the bounding-box diagonal. `cylinders`, `spheres`, and `cones` turn those fits on or off. The result is the fidelity report (method, faces, deviation, volume error) and the output path. A mesh that does not close into a valid solid, for example one with missing faces, is not written: the result comes back under `error` with the `STEP write refused` message, and no file is left behind.
 
 ## analyze
 

@@ -284,6 +284,14 @@ def _quiet_occt_console() -> None:
 
 
 def write_step(shape: TopoDS_Shape, path: str) -> None:
+    if shape is not None and not shape.IsNull() and not has_solid(shape):
+        raise RuntimeError(
+            f"STEP write refused: the result holds no solid, the mesh did not close ({path})"
+        )
+    if shape is not None and not shape.IsNull() and has_solid(shape) and not is_valid(shape):
+        raise RuntimeError(
+            f"STEP write refused: the result is not a valid solid, the mesh may have holes ({path})"
+        )
     oriented = orient_solid(shape)
     if oriented is None:
         raise RuntimeError(f"STEP write refused: solid is not positively oriented ({path})")

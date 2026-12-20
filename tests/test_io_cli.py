@@ -272,6 +272,7 @@ def test_cli_open_mesh_step_refusal_is_a_plain_error(tmp_path, capsys):
     assert main(["convert", str(one), "-o", str(tmp_path / "one.step")]) == 1
     err = capsys.readouterr().err
     assert "STEP write refused" in err and "Traceback" not in err
+    assert "holds no solid" in err
 
 
 def test_cli_bad_output_paths(tmp_path, capsys):
@@ -416,6 +417,7 @@ def test_open_mesh_that_sews_to_a_shell_is_not_written_as_a_solid(tmp_path, caps
     assert main(["convert", str(stl), "-o", str(out)]) == 1
     err = capsys.readouterr().err
     assert "STEP write refused" in err and "Traceback" not in err
+    assert "not a valid solid" in err
     assert not out.exists()
 
 
