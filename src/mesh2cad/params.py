@@ -604,7 +604,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         if param is None or not isinstance(param.value, float):
             continue
         _check_scalar(name, value, param.kind, scalars)
-    _check_features(scalars)
+    _check_features(scalars, notes)
     _check_boss_blind_depth(script, scalars)
     _check_outline_fillet(script, scalars)
     _check_extrude_draft(script, scalars)
@@ -743,7 +743,7 @@ def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
             )
 
 
-def _check_features(scalars: dict[str, float]) -> None:
+def _check_features(scalars: dict[str, float], notes: dict[str, str] | None = None) -> None:
     if all(k in scalars for k in ("fillet_r", "leg_x", "leg_y", "base_x", "base_y")):
         leg_x, leg_y = scalars["leg_x"], scalars["leg_y"]
         base_x, base_y = scalars["base_x"], scalars["base_y"]
@@ -809,32 +809,35 @@ def _check_features(scalars: dict[str, float]) -> None:
                     f"({format_number(diam / 2.0)} mm)"
                 )
         else:
-            thick = scalars.get("base_t")
-            if thick is not None and value >= thick - 1e-9:
+            axis = _hole_axis(idx, scalars, notes or {}) or "Z"
+            span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
+            span = scalars.get(span_key)
+            span_label = "the base thickness" if span_key == "base_t" else span_key
+            if span is not None and value >= span - 1e-9:
                 raise GeometryError(
-                    f"{name}={format_number(value)} is at least the base thickness "
-                    f"({format_number(thick)} mm)"
+                    f"{name}={format_number(value)} is at least {span_label} "
+                    f"({format_number(span)} mm)"
                 )
             if kind == "rim_r":
                 bot_rim = scalars.get(f"hole_{idx}_bot_rim_r")
-                if bot_rim is not None and thick is not None and value + float(bot_rim) >= thick - 1e-9:
+                if bot_rim is not None and span is not None and value + float(bot_rim) >= span - 1e-9:
                     raise GeometryError(
                         f"{name}={format_number(value)} and hole_{idx}_bot_rim_r={format_number(bot_rim)} "
-                        f"do not both fit in the base thickness ({format_number(thick)} mm)"
+                        f"do not both fit in {span_label} ({format_number(span)} mm)"
                     )
-                depth = scalars.get(f"hole_{idx}_depth")
-                if depth is not None:
-                    if value >= depth - 1e-9:
-                        raise GeometryError(
-                            f"{name}={format_number(value)} is at least the blind depth "
-                            f"({format_number(depth)} mm)"
-                        )
-                    floor = scalars.get(f"hole_{idx}_floor_r")
-                    if floor is not None and value + float(floor) >= depth - 1e-9:
-                        raise GeometryError(
-                            f"{name}={format_number(value)} and hole_{idx}_floor_r={format_number(floor)} "
-                            f"do not both fit in the blind depth ({format_number(depth)} mm)"
-                        )
+            depth = scalars.get(f"hole_{idx}_depth")
+            if depth is not None:
+                if value >= depth - 1e-9:
+                    raise GeometryError(
+                        f"{name}={format_number(value)} is at least the blind depth "
+                        f"({format_number(depth)} mm)"
+                    )
+                floor = scalars.get(f"hole_{idx}_floor_r")
+                if floor is not None and value + float(floor) >= depth - 1e-9:
+                    raise GeometryError(
+                        f"{name}={format_number(value)} and hole_{idx}_floor_r={format_number(floor)} "
+                        f"do not both fit in the blind depth ({format_number(depth)} mm)"
+                    )
 
 
 def _drill_tip_height(scalars: dict[str, float], idx: str) -> float:
@@ -1511,7 +1514,8 @@ def _check_overlaps(scalars) -> None:
             dist = math.hypot(xa - xb, ya - yb)
             if dist + 1e-6 >= ra + rb:
                 continue
-            if name_a == name_b:                raise GeometryError(f"{name_a} overlaps another hole of the same pattern")
+            if name_a == name_b:
+                raise GeometryError(f"{name_a} overlaps another hole of the same pattern")
             raise GeometryError(f"{name_a} overlaps {name_b}")
 
 
@@ -2024,3 +2028,4 @@ def _freecad_step(code: str, work: Path, dest: Path) -> None:
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()
         detail = tail[-1] if tail else f"exit {proc.returncode}"
         raise GeometryError(f"freecadcmd did not write STEP ({detail}). Nothing was written.")
+
