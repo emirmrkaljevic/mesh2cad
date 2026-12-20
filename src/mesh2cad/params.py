@@ -799,6 +799,26 @@ def _check_features(scalars: dict[str, float]) -> None:
                     f"{name}={format_number(value)} is at least the base thickness "
                     f"({format_number(thick)} mm)"
                 )
+            if kind == "rim_r":
+                bot_rim = scalars.get(f"hole_{idx}_bot_rim_r")
+                if bot_rim is not None and thick is not None and value + float(bot_rim) >= thick - 1e-9:
+                    raise GeometryError(
+                        f"{name}={format_number(value)} and hole_{idx}_bot_rim_r={format_number(bot_rim)} "
+                        f"do not both fit in the base thickness ({format_number(thick)} mm)"
+                    )
+                depth = scalars.get(f"hole_{idx}_depth")
+                if depth is not None:
+                    if value >= depth - 1e-9:
+                        raise GeometryError(
+                            f"{name}={format_number(value)} is at least the blind depth "
+                            f"({format_number(depth)} mm)"
+                        )
+                    floor = scalars.get(f"hole_{idx}_floor_r")
+                    if floor is not None and value + float(floor) >= depth - 1e-9:
+                        raise GeometryError(
+                            f"{name}={format_number(value)} and hole_{idx}_floor_r={format_number(floor)} "
+                            f"do not both fit in the blind depth ({format_number(depth)} mm)"
+                        )
 
 
 def _drill_tip_height(scalars: dict[str, float], idx: str) -> float:
