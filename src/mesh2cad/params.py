@@ -607,6 +607,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
     _check_features(scalars)
     _check_boss_blind_depth(script, scalars)
     _check_cbore_depth(script, scalars)
+    _check_csk_depth(script, scalars)
     _check_outline_fillet(script, scalars)
     _check_extrude_draft(script, scalars)
     solids, mode = _solids(script, scalars)
@@ -902,6 +903,48 @@ def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
             if float(value) >= length - 1e-9:
                 raise GeometryError(
                     f"{name}={format_number(value)} breaks through the part "
+                    f"(extrude_len is {format_number(length)} mm)"
+                )
+
+
+def _check_csk_depth(script: Script, scalars: dict[str, float]) -> None:
+    """A countersink cone must stop short of a blind floor and the far face."""
+    notes = script.notes()
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"hole_(\d+)_csk_d", name)
+        if matched is None:
+            continue
+        idx = matched.group(1)
+        hole_d = scalars.get(f"hole_{idx}_d")
+        csk_angle = scalars.get(f"hole_{idx}_csk_angle")
+        if hole_d is None or csk_angle is None:
+            continue
+        half = math.radians(float(csk_angle) / 2.0)
+        if half <= 0.0 or half >= math.pi / 2.0:
+            continue
+        csk_depth = (float(value) - float(hole_d)) / 2.0 / math.tan(half)
+        depth = scalars.get(f"hole_{idx}_depth")
+        if depth is not None and csk_depth >= float(depth) - 1e-9:
+            raise GeometryError(
+                f"{name}={format_number(value)} makes the countersink "
+                f"({format_number(csk_depth)} mm) deeper than hole_{idx}_depth "
+                f"({format_number(depth)} mm)"
+            )
+        if "base_t" in scalars:
+            axis = _hole_axis(idx, scalars, notes) or "Z"
+            span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
+            if span_key in scalars and csk_depth >= float(scalars[span_key]) - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} makes the countersink "
+                    f"({format_number(csk_depth)} mm) break through the part "
+                    f"({span_key} is {format_number(scalars[span_key])} mm)"
+                )
+        elif "extrude_len" in scalars:
+            length = float(scalars["extrude_len"])
+            if csk_depth >= length - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} makes the countersink "
+                    f"({format_number(csk_depth)} mm) break through the part "
                     f"(extrude_len is {format_number(length)} mm)"
                 )
 
