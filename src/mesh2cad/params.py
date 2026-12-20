@@ -606,6 +606,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_scalar(name, value, param.kind, scalars)
     _check_features(scalars)
     _check_boss_blind_depth(script, scalars)
+    _check_cbore_depth(script, scalars)
     _check_outline_fillet(script, scalars)
     _check_extrude_draft(script, scalars)
     solids, mode = _solids(script, scalars)
@@ -872,6 +873,37 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
         raise GeometryError(
             f"{name}={format_number(value)} breaks through the plate ({limit_note})"
         )
+
+
+def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
+    """A counterbore must stop short of a blind hole floor and the far wall."""
+    notes = script.notes()
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"hole_(\d+)_cbore_depth", name)
+        if matched is None:
+            continue
+        idx = matched.group(1)
+        depth = scalars.get(f"hole_{idx}_depth")
+        if depth is not None and float(value) >= float(depth) - 1e-9:
+            raise GeometryError(
+                f"{name}={format_number(value)} is at least the blind depth "
+                f"(hole_{idx}_depth is {format_number(depth)} mm)"
+            )
+        if "base_t" in scalars:
+            axis = _hole_axis(idx, scalars, notes) or "Z"
+            span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
+            if span_key in scalars and float(value) >= float(scalars[span_key]) - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} breaks through the part "
+                    f"({span_key} is {format_number(scalars[span_key])} mm)"
+                )
+        elif "extrude_len" in scalars:
+            length = float(scalars["extrude_len"])
+            if float(value) >= length - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} breaks through the part "
+                    f"(extrude_len is {format_number(length)} mm)"
+                )
 
 
 def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
