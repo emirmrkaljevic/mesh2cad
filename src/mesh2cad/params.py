@@ -814,10 +814,17 @@ def _check_features(scalars: dict[str, float], notes: dict[str, str] | None = No
                     f"({format_number(diam / 2.0)} mm)"
                 )
         else:
-            axis = _hole_axis(idx, scalars, notes or {}) or "Z"
-            span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
-            span = scalars.get(span_key)
-            span_label = "the base thickness" if span_key == "base_t" else span_key
+            span = None
+            span_label = None
+            if "base_t" in scalars:
+                axis = _hole_axis(idx, scalars, notes or {}) or "Z"
+                span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
+                if span_key in scalars:
+                    span = float(scalars[span_key])
+                    span_label = "the base thickness" if span_key == "base_t" else span_key
+            elif "extrude_len" in scalars:
+                span = float(scalars["extrude_len"])
+                span_label = "extrude_len"
             if span is not None and value >= span - 1e-9:
                 raise GeometryError(
                     f"{name}={format_number(value)} is at least {span_label} "
@@ -1618,13 +1625,14 @@ def _check_slots(scalars, solids, mode: str) -> None:
     requires, and short of the plate thickness. Reaching ``base_t`` opens
     the far face, so that edit is a through cut and is refused.
     """
-    thick = scalars.get("base_t")
-    if thick is not None:
+    thick_key = "base_t" if "base_t" in scalars else ("extrude_len" if "extrude_len" in scalars else None)
+    if thick_key is not None:
+        thick = scalars[thick_key]
         for name, value in scalars.items():
             if re.fullmatch(r"slot_\d+_depth", name) and float(value) >= float(thick) - 1e-9:
                 raise GeometryError(
                     f"{name}={format_number(value)} breaks through the plate "
-                    f"(base_t is {format_number(thick)} mm)"
+                    f"({thick_key} is {format_number(thick)} mm)"
                 )
     for name in scalars:
         matched = _SLOT_LEN.fullmatch(name)
