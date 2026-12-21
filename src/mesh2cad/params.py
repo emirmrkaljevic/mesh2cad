@@ -843,6 +843,47 @@ def _check_features(scalars: dict[str, float], notes: dict[str, str] | None = No
                         f"{name}={format_number(value)} and hole_{idx}_floor_r={format_number(floor)} "
                         f"do not both fit in the blind depth ({format_number(depth)} mm)"
                     )
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"hole_(\d+)_chamfer", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        note = (notes or {}).get(name, "")
+        depth = scalars.get(f"hole_{idx}_depth")
+        diam = scalars.get(f"hole_{idx}_d")
+        span = None
+        span_label = None
+        if "base_t" in scalars:
+            axis = _hole_axis(idx, scalars, notes or {}) or "Z"
+            span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
+            if span_key in scalars:
+                span = float(scalars[span_key])
+                span_label = "the base thickness" if span_key == "base_t" else span_key
+        elif "extrude_len" in scalars:
+            span = float(scalars["extrude_len"])
+            span_label = "extrude_len"
+        if "inner end of the blind hole" in note:
+            if diam is not None and value >= diam / 2.0 - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} is at least the hole radius "
+                    f"({format_number(diam / 2.0)} mm)"
+                )
+            if depth is not None and span is not None and float(depth) + value >= span - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} with hole_{idx}_depth={format_number(depth)} "
+                    f"breaks through {span_label} ({format_number(span)} mm)"
+                )
+        else:
+            if depth is not None and value >= float(depth) - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} is at least the blind depth "
+                    f"({format_number(depth)} mm)"
+                )
+            if span is not None and value >= span - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} is at least {span_label} "
+                    f"({format_number(span)} mm)"
+                )
 
 
 def _drill_tip_height(scalars: dict[str, float], idx: str) -> float:
@@ -1391,7 +1432,8 @@ def _check_holes(scalars, notes, solids, mode: str) -> None:
         if f"hole_{idx}_csk_d" in scalars:
             _require_fit(f"hole_{idx}_csk_d", scalars[f"hole_{idx}_csk_d"] / 2.0, axis, uv, solids, mode)
         chamfer = scalars.get(f"hole_{idx}_chamfer")
-        if chamfer is not None and chamfer > 0:
+        chamfer_note = notes.get(f"hole_{idx}_chamfer", "")
+        if chamfer is not None and chamfer > 0 and "inner end of the blind hole" not in chamfer_note:
             _require_fit(f"hole_{idx}_d", diameter / 2.0 + chamfer, axis, uv, solids, mode,
                          label=f"hole_{idx}_d with its chamfer")
         for key in (f"hole_{idx}_rim_r", f"hole_{idx}_bot_rim_r"):
