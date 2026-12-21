@@ -970,26 +970,42 @@ def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
             continue
         idx = matched.group(1)
         depth = scalars.get(f"hole_{idx}_depth")
-        if depth is not None and float(value) >= float(depth) - 1e-9:
-            raise GeometryError(
-                f"{name}={format_number(value)} is at least the blind depth "
-                f"(hole_{idx}_depth is {format_number(depth)} mm)"
-            )
+        if depth is not None:
+            if float(value) >= float(depth) - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} is at least the blind depth "
+                    f"(hole_{idx}_depth is {format_number(depth)} mm)"
+                )
+            floor = scalars.get(f"hole_{idx}_floor_r")
+            if floor is not None and float(value) + float(floor) >= float(depth) - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} and hole_{idx}_floor_r={format_number(floor)} "
+                    f"do not both fit in the blind depth ({format_number(depth)} mm)"
+                )
+        span = None
+        span_key = None
         if "base_t" in scalars:
             axis = _hole_axis(idx, scalars, notes) or "Z"
-            span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
-            if span_key in scalars and float(value) >= float(scalars[span_key]) - 1e-9:
-                raise GeometryError(
-                    f"{name}={format_number(value)} breaks through the part "
-                    f"({span_key} is {format_number(scalars[span_key])} mm)"
-                )
+            key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
+            if key in scalars:
+                span = float(scalars[key])
+                span_key = key
         elif "extrude_len" in scalars:
-            length = float(scalars["extrude_len"])
-            if float(value) >= length - 1e-9:
+            span = float(scalars["extrude_len"])
+            span_key = "extrude_len"
+        if span is not None:
+            if float(value) >= span - 1e-9:
                 raise GeometryError(
                     f"{name}={format_number(value)} breaks through the part "
-                    f"(extrude_len is {format_number(length)} mm)"
+                    f"({span_key} is {format_number(span)} mm)"
                 )
+            if depth is None:
+                bot_rim = scalars.get(f"hole_{idx}_bot_rim_r")
+                if bot_rim is not None and float(value) + float(bot_rim) >= span - 1e-9:
+                    raise GeometryError(
+                        f"{name}={format_number(value)} and hole_{idx}_bot_rim_r={format_number(bot_rim)} "
+                        f"do not both fit in {span_key} ({format_number(span)} mm)"
+                    )
 
 
 def _check_csk_depth(script: Script, scalars: dict[str, float]) -> None:
@@ -1009,29 +1025,46 @@ def _check_csk_depth(script: Script, scalars: dict[str, float]) -> None:
             continue
         csk_depth = (float(value) - float(hole_d)) / 2.0 / math.tan(half)
         depth = scalars.get(f"hole_{idx}_depth")
-        if depth is not None and csk_depth >= float(depth) - 1e-9:
-            raise GeometryError(
-                f"{name}={format_number(value)} makes the countersink "
-                f"({format_number(csk_depth)} mm) deeper than hole_{idx}_depth "
-                f"({format_number(depth)} mm)"
-            )
+        if depth is not None:
+            if csk_depth >= float(depth) - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} makes the countersink "
+                    f"({format_number(csk_depth)} mm) deeper than hole_{idx}_depth "
+                    f"({format_number(depth)} mm)"
+                )
+            floor = scalars.get(f"hole_{idx}_floor_r")
+            if floor is not None and csk_depth + float(floor) >= float(depth) - 1e-9:
+                raise GeometryError(
+                    f"{name}={format_number(value)} makes the countersink "
+                    f"({format_number(csk_depth)} mm) collide with hole_{idx}_floor_r="
+                    f"{format_number(floor)} in hole_{idx}_depth ({format_number(depth)} mm)"
+                )
+        span = None
+        span_key = None
         if "base_t" in scalars:
             axis = _hole_axis(idx, scalars, notes) or "Z"
-            span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
-            if span_key in scalars and csk_depth >= float(scalars[span_key]) - 1e-9:
-                raise GeometryError(
-                    f"{name}={format_number(value)} makes the countersink "
-                    f"({format_number(csk_depth)} mm) break through the part "
-                    f"({span_key} is {format_number(scalars[span_key])} mm)"
-                )
+            key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
+            if key in scalars:
+                span = float(scalars[key])
+                span_key = key
         elif "extrude_len" in scalars:
-            length = float(scalars["extrude_len"])
-            if csk_depth >= length - 1e-9:
+            span = float(scalars["extrude_len"])
+            span_key = "extrude_len"
+        if span is not None:
+            if csk_depth >= span - 1e-9:
                 raise GeometryError(
                     f"{name}={format_number(value)} makes the countersink "
                     f"({format_number(csk_depth)} mm) break through the part "
-                    f"(extrude_len is {format_number(length)} mm)"
+                    f"({span_key} is {format_number(span)} mm)"
                 )
+            if depth is None:
+                bot_rim = scalars.get(f"hole_{idx}_bot_rim_r")
+                if bot_rim is not None and csk_depth + float(bot_rim) >= span - 1e-9:
+                    raise GeometryError(
+                        f"{name}={format_number(value)} makes the countersink "
+                        f"({format_number(csk_depth)} mm) collide with hole_{idx}_bot_rim_r="
+                        f"{format_number(bot_rim)} in {span_key} ({format_number(span)} mm)"
+                    )
 
 
 def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
