@@ -124,7 +124,7 @@ def to_cadquery(input_path: str, output_path: str | None = None, tol: float | No
     hole_row_1_pitch, hole_grid_1_nx, hole_grid_1_pitch_x, hole_circle_1_n,
     hole_circle_1_r), a straight obround slot along Z
     (slot_1_len, slot_1_w, slot_1_x, slot_1_y, slot_1_angle, and slot_1_depth when the slot is blind), a fillet at the base of a vertical
-    boss (boss_N_fillet), a round on the free end of a straight vertical boss (boss_N_top_r), a
+    boss (boss_N_fillet), a round on the free end of a straight or cone-frustum boss (boss_N_top_r), a
     round on a vertical hole rim (hole_N_rim_r, hole_N_bot_rim_r) and a
     blind-hole floor fillet (hole_N_floor_r), a straight extrusion of a 2D
     outline along X, Y, or Z (round bosses on the top face of a Z

@@ -65,10 +65,10 @@ from collections import defaultdict
 import numpy as np
 import trimesh
 
-from .fit import Cone, Cylinder, Plane, Sphere, fit_principal_cylinder
+from .fit import Cone, Cylinder, Plane, Sphere, Torus, fit_principal_cylinder
 from .parametric import (Segment, Unsupported, _boss_wall_radius, _loose_axis,
                          _nice, _plain_or_counterbore, _principal_axis, _snap,
-                         real_taper)
+                         frustum_end_major, real_taper)
 from .segment import _angular_gap, _partial_span
 
 # Right-handed profile coordinates, in the order stored in ``outline``.
@@ -2090,6 +2090,69 @@ def _z_cone_boss_plan(mesh, caps, regions, tol):
     return previews, drop, used
 
 
+def _attach_frustum_rounds(mesh, previews, tori, caps, tol):
+    """Name a free-end round on each frustum preview the torus belongs to.
+
+    Returns ``(used torus ids, end disks to drop)``. The cone wall stops
+    where the fillet starts; the preview's free end moves out to the plane
+    so ``boss_N_top_d`` stays the sharp diameter and ``boss_N_top_r`` is the
+    round. A torus that does not meet one preview is left unused.
+    """
+    used = set()
+    extra = []
+    slack = max(8.0 * tol, 0.45)
+    for reg in tori:
+        torus = reg.surface
+        if not isinstance(torus, Torus) or torus.inner or torus.minor <= 0.0:
+            continue
+        axis = np.asarray(torus.axis, float)
+        axis = axis / max(float(np.linalg.norm(axis)), 1e-12)
+        if abs(float(axis[2])) < 0.98:
+            continue
+        minor = float(torus.minor)
+        center = np.asarray(torus.center, float)
+        plane_z = float(center[2] + axis[2] * minor)
+        for preview in previews:
+            if "top_r" in preview:
+                continue
+            point = np.asarray(preview["point"], float)
+            if math.hypot(point[0] - center[0], point[1] - center[1]) > max(5.0 * tol, 0.35):
+                continue
+            side = int(preview.get("side", 1))
+            if side > 0:
+                end_z = float(preview["z_hi"])
+                face_z = float(preview["z0"])
+            else:
+                end_z = float(preview.get("z_lo", preview["z0"]))
+                face_z = float(preview["z1"])
+            if side > 0 and plane_z < end_z - slack:
+                continue
+            if side < 0 and plane_z > end_z + slack:
+                continue
+            if abs(plane_z - end_z) > minor + slack:
+                continue
+            cone = preview["cone"]
+            r_face = _cone_radius_at(cone, face_z, 2)
+            r_sharp = _cone_radius_at(cone, plane_z, 2)
+            height = abs(plane_z - face_z)
+            pred = frustum_end_major(r_face, r_sharp, height, minor)
+            if pred is None or abs(pred[0] - float(torus.major)) > max(slack, 0.35 * minor):
+                continue
+            preview["top_r"] = minor
+            if side > 0:
+                preview["z_hi"] = plane_z
+                preview["z1"] = max(float(preview["z1"]), plane_z)
+            else:
+                preview["z_lo"] = plane_z
+                preview["z0"] = min(float(preview["z0"]), plane_z)
+            used.add(id(reg))
+            for cap in caps:
+                if abs(_plane_coord(cap.surface, 2) - plane_z) <= max(6.0 * tol, 0.3):
+                    extra.append(cap)
+            break
+    return used, extra
+
+
 def _cone_boss_features(previews, tol, origin, length, outline, cutouts, plane_coords):
     """Boss dicts for cone previews already accepted as top or bottom bosses.
 
@@ -2145,6 +2208,8 @@ def _cone_boss_features(previews, tol, origin, length, outline, cutouts, plane_c
         }
         if real_taper(boss["d"], 2.0 * float(r_free), tol):
             boss["top_d"] = 2.0 * float(r_free)
+        if "top_r" in preview and "top_d" in boss:
+            boss["top_r"] = float(preview["top_r"])
         bosses.append(boss)
     return bosses
 
@@ -3490,6 +3555,8 @@ def profile_parameters(feats: dict, tol: float) -> list[tuple[str, float, str]]:
             # -1 grows along -Z from the bottom face. 1 moves the boss to the top.
             P.append((f"{n}_side", -1.0,
                       "direction: -1 along -Z from the bottom face, 1 along +Z from the top face"))
+        if "top_r" in d:
+            P.append((f"{n}_top_r", _nice(d["top_r"], tol), "round on the free end"))
         if "top_d" in d:
             P.append((f"{n}_top_d", _nice(d["top_d"], tol), "top diameter"))
     for i, d in enumerate(feats.get("holes") or [], 1):
@@ -4070,6 +4137,7 @@ def _along(m, regions, tol, axis: int) -> dict:
     ang = 4.0
     planes = []
     cylinders = []
+    tori = []
     for r in regions:
         s = r.surface
         if isinstance(s, Plane):
@@ -4080,6 +4148,8 @@ def _along(m, regions, tol, axis: int) -> dict:
             cylinders.append(r)
         elif isinstance(s, Cone):
             continue
+        elif isinstance(s, Torus):
+            tori.append(r)
         elif isinstance(s, Sphere):
             raise _Reject("sphere faces are not supported yet", 0)
         elif s is None:
@@ -4122,6 +4192,15 @@ def _along(m, regions, tol, axis: int) -> dict:
         # as another end. A 45 degree cone that is not that boss stays on the
         # chamfer path.
         cone_preview, cone_drop, used_cones = _z_cone_boss_plan(m, caps, regions, tol)
+        if tori:
+            # A free-end round is a torus tangent to the cone. Extend that
+            # frustum to the flat end and name boss_N_top_r. A torus that is
+            # not that round stays refused. Side-wall frustums are not here:
+            # their axis is not Z, so this claimer never saw them.
+            used_tori, round_caps = _attach_frustum_rounds(m, cone_preview, tori, caps, tol)
+            if len(used_tori) != len(tori):
+                raise _Reject("torus faces are not supported yet", 0)
+            cone_drop = list(cone_drop) + list(round_caps)
         boss_preview, drop_caps = _z_boss_plan(m, caps, cylinders, tol)
         drop_caps = list(drop_caps) + list(cone_drop)
         boss_preview = list(boss_preview) + list(cone_preview)
@@ -4144,6 +4223,8 @@ def _along(m, regions, tol, axis: int) -> dict:
         if hole_floors:
             drop_ids = {id(region) for region in hole_floors}
             walls = [region for region in walls if id(region) not in drop_ids]
+    elif tori:
+        raise _Reject("torus faces are not supported yet", 0)
     if len(caps) < 2:
         raise _Reject("fewer than two end faces", 2)
     coords = [(_plane_coord(r.surface, axis), r) for r in caps]
@@ -4818,7 +4899,7 @@ def extract_extrusion(m: trimesh.Trimesh, regions, tol: float) -> dict:
             s = r.surface
             if isinstance(s, Sphere):
                 raise Unsupported("sphere faces are not supported yet")
-            if not isinstance(s, (Plane, Cylinder, Cone)):
+            if not isinstance(s, (Plane, Cylinder, Cone, Torus)):
                 raise Unsupported(f"{s.kind} faces are not supported yet")
             if isinstance(s, (Cylinder, Cone)) and _principal_axis(s.axis) is None:
                 pts = m.vertices[np.unique(m.faces[r.faces])] if len(r.faces) else np.zeros((0, 3))
