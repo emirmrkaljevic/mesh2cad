@@ -723,13 +723,18 @@ def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
     idx, suffix = matched.group(1), matched.group(2)
     diameter = scalars.get(f"boss_{idx}_d")
     height = scalars.get(f"boss_{idx}_h")
-    if suffix == "draft_deg" and diameter is not None and height is not None and height > 0:
-        tip = diameter / 2.0 - height * math.tan(math.radians(value))
-        if tip <= 0.05:
+    if suffix == "draft_deg":
+        if abs(value) >= 89.0:
             raise GeometryError(
-                f"{name}={format_number(value)} closes the boss "
-                f"(tip radius {format_number(tip)} mm)"
+                f"{name}={format_number(value)} is not a usable draft angle (degrees)"
             )
+        if diameter is not None and height is not None and height > 0:
+            tip = diameter / 2.0 - height * math.tan(math.radians(value))
+            if tip <= 0.05:
+                raise GeometryError(
+                    f"{name}={format_number(value)} closes the boss "
+                    f"(tip radius {format_number(tip)} mm)"
+                )
     if suffix in ("chamfer", "chamfer_w") and diameter is not None and value >= diameter / 2.0:
         raise GeometryError(f"{name}={format_number(value)} is at least the boss radius")
     if suffix in ("chamfer", "chamfer_h") and height is not None:
