@@ -617,6 +617,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_patterns(scalars, solids, mode)
         _check_slots(scalars, solids, mode)
         _check_overlaps(scalars)
+        _check_slot_overlaps(scalars)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
     _check_cbore_depth(script, scalars)
@@ -1692,6 +1693,69 @@ def _check_slots(scalars, solids, mode: str) -> None:
         for x, y in _slot_ends(prefix, scalars):
             _require_fit(f"{prefix}_w", width / 2.0, "Z", (x, y), solids, mode,
                          label=f"{prefix}_w")
+
+
+def _segment_distance(a, b, c, d) -> float:
+    """Shortest distance between segments a-b and c-d in the plane."""
+    def orient(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    def on_segment(p, q, r):
+        return (min(p[0], q[0]) - 1e-9 <= r[0] <= max(p[0], q[0]) + 1e-9
+                and min(p[1], q[1]) - 1e-9 <= r[1] <= max(p[1], q[1]) + 1e-9)
+
+    o1, o2 = orient(a, b, c), orient(a, b, d)
+    o3, o4 = orient(c, d, a), orient(c, d, b)
+    if ((o1 > 0) != (o2 > 0)) and ((o3 > 0) != (o4 > 0)):
+        return 0.0
+    if abs(o1) <= 1e-12 and on_segment(a, b, c):
+        return 0.0
+    if abs(o2) <= 1e-12 and on_segment(a, b, d):
+        return 0.0
+    if abs(o3) <= 1e-12 and on_segment(c, d, a):
+        return 0.0
+    if abs(o4) <= 1e-12 and on_segment(c, d, b):
+        return 0.0
+    best = 1e18
+    for px, py, seg in ((a[0], a[1], (c, d)), (b[0], b[1], (c, d)),
+                        (c[0], c[1], (a, b)), (d[0], d[1], (a, b))):
+        (x1, y1), (x2, y2) = seg
+        dx, dy = x2 - x1, y2 - y1
+        length2 = dx * dx + dy * dy
+        t = 0.0 if length2 <= 1e-18 else max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / length2))
+        best = min(best, math.hypot(px - (x1 + t * dx), py - (y1 + t * dy)))
+    return best
+
+
+def _check_slot_overlaps(scalars) -> None:
+    """Refuse an edit where a slot cuts into a hole or another slot.
+
+    A slot is a stadium: every point within ``slot_N_w / 2`` of the segment
+    between its two round-end centres. Touching outlines are left alone, the
+    same way holes that only touch are.
+    """
+    slots = []
+    for name in scalars:
+        matched = _SLOT_LEN.fullmatch(name)
+        if not matched:
+            continue
+        prefix = matched.group(1)
+        width = scalars.get(f"{prefix}_w")
+        ends = _slot_ends(prefix, scalars)
+        if width is None or len(ends) != 2:
+            continue
+        slots.append((prefix, ends[0], ends[1], float(width) / 2.0))
+    if not slots:
+        return
+    disks = _hole_disks(scalars)
+    for i, (prefix, a, b, radius) in enumerate(slots):
+        for hole, x, y, hole_r in disks:
+            gap = _segment_distance(a, b, (x, y), (x, y))
+            if gap + 1e-6 < radius + hole_r:
+                raise GeometryError(f"{prefix}_w overlaps {hole}")
+        for other, c, d, other_r in slots[i + 1:]:
+            if _segment_distance(a, b, c, d) + 1e-6 < radius + other_r:
+                raise GeometryError(f"{prefix}_w overlaps {other}_w")
 
 
 def _require_fit(name: str, radius: float, axis: str, uv, solids, mode: str,
