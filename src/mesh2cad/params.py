@@ -1652,6 +1652,8 @@ def _hole_disks(scalars: dict[str, float], notes: dict[str, str] | None = None):
         matched = _HOLE_D.fullmatch(name)
         if matched:
             idx = matched.group(1)
+            if (_hole_axis(idx, scalars, notes or {}) or "Z") != "Z":
+                continue
             if f"hole_{idx}_x" in scalars and f"hole_{idx}_y" in scalars:
                 owner, radius = _hole_mouth_radius(idx, value, scalars, notes)
                 disks.append((owner, scalars[f"hole_{idx}_x"], scalars[f"hole_{idx}_y"], radius))
@@ -1677,22 +1679,41 @@ def _hole_disks(scalars: dict[str, float], notes: dict[str, str] | None = None):
     return disks
 
 
-def _check_overlaps(scalars, notes: dict[str, str] | None = None) -> None:
-    """Refuse an edit whose holes cut into each other. Nothing is written.
-
-    Counterbores, countersinks, outer chamfers, and rim fillets count with
-    their wider face radius, so a mouth that cuts into a neighbouring hole
-    is refused too.
-    """
-    disks = _hole_disks(scalars, notes)
-    for i, (name_a, xa, ya, ra) in enumerate(disks):
-        for name_b, xb, yb, rb in disks[i + 1:]:
-            dist = math.hypot(xa - xb, ya - yb)
+def _check_disk_overlaps(disks) -> None:
+    for i, (name_a, ua, va, ra) in enumerate(disks):
+        for name_b, ub, vb, rb in disks[i + 1:]:
+            dist = math.hypot(ua - ub, va - vb)
             if dist + 1e-6 >= ra + rb:
                 continue
             if name_a == name_b:
                 raise GeometryError(f"{name_a} overlaps another hole of the same pattern")
             raise GeometryError(f"{name_a} overlaps {name_b}")
+
+
+def _check_overlaps(scalars, notes: dict[str, str] | None = None) -> None:
+    """Refuse an edit whose holes cut into each other. Nothing is written.
+
+    Counterbores, countersinks, outer chamfers, and rim fillets count with
+    their wider face radius, so a mouth that cuts into a neighbouring hole
+    is refused too. Parallel holes on X and Y faces are checked the same way.
+    """
+    _check_disk_overlaps(_hole_disks(scalars, notes))
+    by_axis: dict[str, list[tuple[str, float, float, float]]] = {"X": [], "Y": []}
+    for name, value in scalars.items():
+        matched = _HOLE_D.fullmatch(name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        axis = _hole_axis(idx, scalars, notes or {})
+        if axis not in by_axis:
+            continue
+        uv = _hole_uv(idx, axis, scalars)
+        if uv is None:
+            continue
+        owner, radius = _hole_mouth_radius(idx, value, scalars, notes)
+        by_axis[axis].append((owner, uv[0], uv[1], radius))
+    for disks in by_axis.values():
+        _check_disk_overlaps(disks)
 
 
 def _slot_ends(prefix: str, scalars: dict[str, float]):
