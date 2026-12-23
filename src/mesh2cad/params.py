@@ -1264,16 +1264,18 @@ def _check_extrude_draft(script: Script, scalars: dict[str, float]) -> None:
 
 
 def _check_outline_bosses(scalars, solids, mode: str) -> None:
-    """A boss on a single Z extrusion has to stay inside that outline.
+    """A boss on a single Z extrusion or box has to stay inside its host face.
 
-    A side boss has to stay on one flat wall, inside that wall's height and
-    its in-plane extent.
+    A side boss on an extruded outline has to stay on one flat wall, inside
+    that wall's height and its in-plane extent.
     """
-    if "extrude_len" not in scalars or "base_x" in scalars or "base_x0" in scalars:
-        return
     if mode != "single" or len(solids) != 1 or solids[0].axis != "Z":
         return
-    _check_side_bosses(scalars, solids[0])
+    is_outline = "extrude_len" in scalars and "base_x" not in scalars and "base_x0" not in scalars
+    if is_outline:
+        _check_side_bosses(scalars, solids[0])
+    elif "base_x" not in scalars:
+        return
     for name, value in scalars.items():
         matched = re.fullmatch(r"boss_(\d+)_(?:top_d|d)", name)
         if not matched:
@@ -1281,10 +1283,16 @@ def _check_outline_bosses(scalars, solids, mode: str) -> None:
         idx = matched.group(1)
         if f"boss_{idx}_z" in scalars or f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
             continue
-        _require_fit(
-            name, value / 2.0, "Z", (scalars[f"boss_{idx}_x"], scalars[f"boss_{idx}_y"]),
-            solids, mode, label=name, noun="boss",
-        )
+        xy = (scalars[f"boss_{idx}_x"], scalars[f"boss_{idx}_y"])
+        _require_fit(name, value / 2.0, "Z", xy, solids, mode, label=name, noun="boss")
+        if name.endswith("_d") and not name.endswith("_top_d"):
+            fillet_key = f"boss_{idx}_fillet"
+            fillet = scalars.get(fillet_key)
+            if fillet is not None and float(fillet) > 0:
+                _require_fit(
+                    fillet_key, value / 2.0 + float(fillet), "Z", xy, solids, mode,
+                    label=f"{fillet_key} past the boss wall", noun="boss",
+                )
 
 
 def _point_in_extrusion(solid: _Extrusion, x: float, y: float, z: float, slack: float = 0.0) -> bool:
