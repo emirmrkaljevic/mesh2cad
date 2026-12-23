@@ -606,6 +606,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_scalar(name, value, param.kind, scalars)
     _check_features(scalars, notes)
     _check_boss_blind_depth(script, scalars)
+    _check_boss_hole_diameter(script, scalars)
     _check_outline_fillet(script, scalars)
     _check_extrude_draft(script, scalars)
     solids, mode = _solids(script, scalars)
@@ -966,6 +967,52 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
         raise GeometryError(
             f"{name}={format_number(value)} breaks through the plate ({limit_note})"
         )
+
+
+def _check_boss_hole_diameter(script: Script, scalars: dict[str, float]) -> None:
+    """A blind hole in a round boss on a Z face has to leave a wall around it.
+
+    The hole is ``hole_N_d``, and its depth note names the boss. The wall is
+    thinnest at the narrower of ``boss_N_d`` and ``boss_N_top_d``. A side boss
+    names its coaxial hole ``boss_N_hole_d``, which ``_check_side_bosses``
+    already compares with the boss diameter.
+    """
+    notes = script.notes()
+    for name in scalars:
+        matched = re.fullmatch(r"hole_(\d+)_depth", name)
+        if matched is None:
+            continue
+        idx = matched.group(1)
+        note = notes.get(name, "")
+        found = re.search(r"free end of boss_(\d+)", note)
+        if found is None:
+            found = re.search(r"inside boss_(\d+)", note)
+        if found is None:
+            continue
+        boss = found.group(1)
+        hole_d = scalars.get(f"hole_{idx}_d")
+        boss_d = scalars.get(f"boss_{boss}_d")
+        if hole_d is None or boss_d is None:
+            continue
+        limit = float(boss_d)
+        limit_name = f"boss_{boss}_d"
+        top_name = f"boss_{boss}_top_d"
+        if top_name in scalars and float(scalars[top_name]) < limit:
+            limit = float(scalars[top_name])
+            limit_name = top_name
+        draft = scalars.get(f"boss_{boss}_draft_deg")
+        height = scalars.get(f"boss_{boss}_h")
+        if top_name not in scalars and draft is not None and height is not None:
+            if abs(float(draft)) < 89.0:
+                free_d = float(boss_d) - 2.0 * float(height) * math.tan(math.radians(float(draft)))
+                if free_d < limit:
+                    limit = free_d
+                    limit_name = f"the free end of boss_{boss}"
+        if float(hole_d) >= limit - 1e-9:
+            raise GeometryError(
+                f"hole_{idx}_d={format_number(hole_d)} must be smaller than "
+                f"{limit_name} ({format_number(limit)})"
+            )
 
 
 def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
