@@ -1618,7 +1618,12 @@ def _hole_disks(scalars: dict[str, float]):
         if matched:
             idx = matched.group(1)
             if f"hole_{idx}_x" in scalars and f"hole_{idx}_y" in scalars:
-                disks.append((name, scalars[f"hole_{idx}_x"], scalars[f"hole_{idx}_y"], value / 2.0))
+                owner, radius = name, value / 2.0
+                # The counterbore or countersink is the widest cut at the mouth.
+                for wider in (f"hole_{idx}_cbore_d", f"hole_{idx}_csk_d"):
+                    if wider in scalars and float(scalars[wider]) / 2.0 > radius:
+                        owner, radius = wider, float(scalars[wider]) / 2.0
+                disks.append((owner, scalars[f"hole_{idx}_x"], scalars[f"hole_{idx}_y"], radius))
             continue
         matched = _MEMBER_HOLE_D.fullmatch(name)
         if not matched:
@@ -1642,7 +1647,11 @@ def _hole_disks(scalars: dict[str, float]):
 
 
 def _check_overlaps(scalars) -> None:
-    """Refuse an edit whose holes cut into each other. Nothing is written."""
+    """Refuse an edit whose holes cut into each other. Nothing is written.
+
+    A counterbore or countersink counts with its own diameter, so a mouth
+    that cuts into a neighbouring hole is refused too.
+    """
     disks = _hole_disks(scalars)
     for i, (name_a, xa, ya, ra) in enumerate(disks):
         for name_b, xb, yb, rb in disks[i + 1:]:
