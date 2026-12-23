@@ -616,7 +616,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_combined_bosses(script, scalars, solids, mode)
         _check_patterns(scalars, solids, mode)
         _check_slots(scalars, solids, mode)
-        _check_overlaps(scalars, notes)
+        _check_overlaps(scalars, notes, script.scalars())
         _check_slot_overlaps(scalars, notes)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
@@ -1698,12 +1698,26 @@ def _check_disk_overlaps(disks) -> None:
             raise GeometryError(f"{name_a} overlaps {name_b}")
 
 
-def _check_overlaps(scalars, notes: dict[str, str] | None = None) -> None:
+def _coaxial_before(idx_a: str, idx_b: str, axis: str, before: dict[str, float] | None) -> bool:
+    """True when two holes on ``axis`` sat on one shared axis before the edit."""
+    if before is None:
+        return False
+    uv_a = _hole_uv(idx_a, axis, before)
+    uv_b = _hole_uv(idx_b, axis, before)
+    if uv_a is None or uv_b is None:
+        return False
+    return math.hypot(uv_a[0] - uv_b[0], uv_a[1] - uv_b[1]) <= 1e-6
+
+
+def _check_overlaps(scalars, notes: dict[str, str] | None = None,
+                    before: dict[str, float] | None = None) -> None:
     """Refuse an edit whose holes cut into each other. Nothing is written.
 
     Counterbores, countersinks, outer chamfers, and rim fillets count with
     their wider face radius, so a mouth that cuts into a neighbouring hole
     is refused too. Parallel holes on X and Y faces are checked the same way.
+    Two X or Y holes that already share one axis in the unedited script are
+    coaxial cuts of the same bore, so they are not counted as overlapping.
     """
     _check_disk_overlaps(_hole_disks(scalars, notes))
     by_axis: dict[str, list[tuple[str, float, float, float]]] = {"X": [], "Y": []}
@@ -1719,9 +1733,13 @@ def _check_overlaps(scalars, notes: dict[str, str] | None = None) -> None:
         if uv is None:
             continue
         owner, radius = _hole_mouth_radius(idx, value, scalars, notes)
-        by_axis[axis].append((owner, uv[0], uv[1], radius))
-    for disks in by_axis.values():
-        _check_disk_overlaps(disks)
+        by_axis[axis].append((idx, owner, uv[0], uv[1], radius))
+    for axis, holes in by_axis.items():
+        for i, (idx_a, owner_a, ua, va, ra) in enumerate(holes):
+            for idx_b, owner_b, ub, vb, rb in holes[i + 1:]:
+                if _coaxial_before(idx_a, idx_b, axis, before):
+                    continue
+                _check_disk_overlaps([(owner_a, ua, va, ra), (owner_b, ub, vb, rb)])
 
 
 def _slot_ends(prefix: str, scalars: dict[str, float]):
