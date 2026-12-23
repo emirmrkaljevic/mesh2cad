@@ -883,16 +883,31 @@ def _check_features(scalars: dict[str, float], notes: dict[str, str] | None = No
                     f"breaks through {span_label} ({format_number(span)} mm)"
                 )
         else:
-            if depth is not None and value >= float(depth) - 1e-9:
-                raise GeometryError(
-                    f"{name}={format_number(value)} is at least the blind depth "
-                    f"({format_number(depth)} mm)"
-                )
-            if span is not None and value >= span - 1e-9:
-                raise GeometryError(
-                    f"{name}={format_number(value)} is at least {span_label} "
-                    f"({format_number(span)} mm)"
-                )
+            if depth is not None:
+                if value >= float(depth) - 1e-9:
+                    raise GeometryError(
+                        f"{name}={format_number(value)} is at least the blind depth "
+                        f"({format_number(depth)} mm)"
+                    )
+                floor = scalars.get(f"hole_{idx}_floor_r")
+                if floor is not None and value + float(floor) >= float(depth) - 1e-9:
+                    raise GeometryError(
+                        f"{name}={format_number(value)} and hole_{idx}_floor_r={format_number(floor)} "
+                        f"do not both fit in the blind depth ({format_number(depth)} mm)"
+                    )
+            if span is not None:
+                if value >= span - 1e-9:
+                    raise GeometryError(
+                        f"{name}={format_number(value)} is at least {span_label} "
+                        f"({format_number(span)} mm)"
+                    )
+                if depth is None:
+                    bot_rim = scalars.get(f"hole_{idx}_bot_rim_r")
+                    if bot_rim is not None and value + float(bot_rim) >= span - 1e-9:
+                        raise GeometryError(
+                            f"{name}={format_number(value)} and hole_{idx}_bot_rim_r={format_number(bot_rim)} "
+                            f"do not both fit in {span_label} ({format_number(span)} mm)"
+                        )
 
 
 def _drill_tip_height(scalars: dict[str, float], idx: str) -> float:
