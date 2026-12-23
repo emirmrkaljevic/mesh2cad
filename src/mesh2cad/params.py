@@ -616,8 +616,8 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_combined_bosses(script, scalars, solids, mode)
         _check_patterns(scalars, solids, mode)
         _check_slots(scalars, solids, mode)
-        _check_overlaps(scalars)
-        _check_slot_overlaps(scalars)
+        _check_overlaps(scalars, notes)
+        _check_slot_overlaps(scalars, notes)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
     _check_cbore_depth(script, scalars)
@@ -1610,7 +1610,27 @@ def _check_patterns(scalars, solids, mode: str) -> None:
                          label=f"{prefix}_d")
 
 
-def _hole_disks(scalars: dict[str, float]):
+def _hole_mouth_radius(idx: str, diameter: float, scalars: dict[str, float],
+                       notes: dict[str, str] | None = None) -> tuple[str, float]:
+    """Widest radius a hole cuts on its entry or exit face, and its owning parameter."""
+    owner, radius = f"hole_{idx}_d", diameter / 2.0
+    for wider in (f"hole_{idx}_cbore_d", f"hole_{idx}_csk_d"):
+        if wider in scalars and float(scalars[wider]) / 2.0 > radius:
+            owner, radius = wider, float(scalars[wider]) / 2.0
+    chamf_key = f"hole_{idx}_chamfer"
+    chamfer = scalars.get(chamf_key)
+    chamfer_note = (notes or {}).get(chamf_key, "")
+    if chamfer is not None and float(chamfer) > 0 and "inner end of the blind hole" not in chamfer_note:
+        if diameter / 2.0 + float(chamfer) > radius:
+            owner, radius = chamf_key, diameter / 2.0 + float(chamfer)
+    for rim_key in (f"hole_{idx}_rim_r", f"hole_{idx}_bot_rim_r"):
+        extra = scalars.get(rim_key)
+        if extra is not None and float(extra) > 0 and diameter / 2.0 + float(extra) > radius:
+            owner, radius = rim_key, diameter / 2.0 + float(extra)
+    return owner, radius
+
+
+def _hole_disks(scalars: dict[str, float], notes: dict[str, str] | None = None):
     """``(name, x, y, radius)`` for every plain Z hole the script would cut."""
     disks = []
     for name, value in scalars.items():
@@ -1618,11 +1638,7 @@ def _hole_disks(scalars: dict[str, float]):
         if matched:
             idx = matched.group(1)
             if f"hole_{idx}_x" in scalars and f"hole_{idx}_y" in scalars:
-                owner, radius = name, value / 2.0
-                # The counterbore or countersink is the widest cut at the mouth.
-                for wider in (f"hole_{idx}_cbore_d", f"hole_{idx}_csk_d"):
-                    if wider in scalars and float(scalars[wider]) / 2.0 > radius:
-                        owner, radius = wider, float(scalars[wider]) / 2.0
+                owner, radius = _hole_mouth_radius(idx, value, scalars, notes)
                 disks.append((owner, scalars[f"hole_{idx}_x"], scalars[f"hole_{idx}_y"], radius))
             continue
         matched = _MEMBER_HOLE_D.fullmatch(name)
@@ -1646,13 +1662,14 @@ def _hole_disks(scalars: dict[str, float]):
     return disks
 
 
-def _check_overlaps(scalars) -> None:
+def _check_overlaps(scalars, notes: dict[str, str] | None = None) -> None:
     """Refuse an edit whose holes cut into each other. Nothing is written.
 
-    A counterbore or countersink counts with its own diameter, so a mouth
-    that cuts into a neighbouring hole is refused too.
+    Counterbores, countersinks, outer chamfers, and rim fillets count with
+    their wider face radius, so a mouth that cuts into a neighbouring hole
+    is refused too.
     """
-    disks = _hole_disks(scalars)
+    disks = _hole_disks(scalars, notes)
     for i, (name_a, xa, ya, ra) in enumerate(disks):
         for name_b, xb, yb, rb in disks[i + 1:]:
             dist = math.hypot(xa - xb, ya - yb)
@@ -1736,7 +1753,7 @@ def _segment_distance(a, b, c, d) -> float:
     return best
 
 
-def _check_slot_overlaps(scalars) -> None:
+def _check_slot_overlaps(scalars, notes: dict[str, str] | None = None) -> None:
     """Refuse an edit where a slot cuts into a hole or another slot.
 
     A slot is a stadium: every point within ``slot_N_w / 2`` of the segment
@@ -1756,7 +1773,7 @@ def _check_slot_overlaps(scalars) -> None:
         slots.append((prefix, ends[0], ends[1], float(width) / 2.0))
     if not slots:
         return
-    disks = _hole_disks(scalars)
+    disks = _hole_disks(scalars, notes)
     for i, (prefix, a, b, radius) in enumerate(slots):
         for hole, x, y, hole_r in disks:
             gap = _segment_distance(a, b, (x, y), (x, y))
