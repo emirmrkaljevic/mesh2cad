@@ -1139,6 +1139,14 @@ def _check_boss_hole_diameter(script: Script, scalars: dict[str, float]) -> None
             )
 
 
+def _note_end(note: str) -> str | None:
+    """The end a counterbore or outer chamfer opens on, such as ``+Z``, from its note."""
+    if "inner end of the blind hole" in note:
+        return None
+    matched = re.search(r"from the ([+-][XYZ]) (?:end|face)", note)
+    return matched.group(1) if matched else None
+
+
 def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
     """A counterbore must stop short of a blind hole floor and the far wall."""
     notes = script.notes()
@@ -1171,11 +1179,25 @@ def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
         elif "extrude_len" in scalars:
             span = float(scalars["extrude_len"])
             span_key = "extrude_len"
+        elif (axis_span := _hole_axis_span(script, scalars, idx, notes)) is not None:
+            # Combined extrusions have no base_t or extrude_len.
+            span, span_key = axis_span
         if span is not None:
             if float(value) >= span - 1e-9:
                 raise GeometryError(
                     f"{name}={format_number(value)} breaks through the part "
                     f"({span_key} is {format_number(span)} mm)"
+                )
+            chamfer_key = f"hole_{idx}_chamfer"
+            chamfer = scalars.get(chamfer_key)
+            cbore_end = _note_end(notes.get(name, ""))
+            chamfer_end = _note_end(notes.get(chamfer_key, ""))
+            if (chamfer is not None and cbore_end is not None and chamfer_end is not None
+                    and cbore_end != chamfer_end
+                    and float(value) + float(chamfer) >= span - 1e-9):
+                raise GeometryError(
+                    f"{name}={format_number(value)} and {chamfer_key}={format_number(chamfer)} "
+                    f"do not both fit in {span_key} ({format_number(span)} mm)"
                 )
             if depth is None:
                 bot_rim = scalars.get(f"hole_{idx}_bot_rim_r")
