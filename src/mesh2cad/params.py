@@ -1242,6 +1242,7 @@ def _check_extrude_draft(script: Script, scalars: dict[str, float]) -> None:
         )
     # Positive draft makes the top the smaller end. A Z hole has x and y.
     limit = top if dist > 0.0 else outline
+    notes = script.notes()
     for name, value in scalars.items():
         matched = re.fullmatch(r"hole_(\d+)_d", name)
         if not matched:
@@ -1251,12 +1252,7 @@ def _check_extrude_draft(script: Script, scalars: dict[str, float]) -> None:
             continue
         if f"hole_{idx}_z" in scalars:
             continue
-        rad = float(value) / 2.0
-        owner = name
-        for wider in (f"hole_{idx}_cbore_d", f"hole_{idx}_csk_d"):
-            if wider in scalars and float(scalars[wider]) / 2.0 > rad:
-                rad = float(scalars[wider]) / 2.0
-                owner = wider
+        owner, rad = _hole_mouth_radius(idx, float(value), scalars, notes)
         if not _circle_inside(
                 (scalars[f"hole_{idx}_x"], scalars[f"hole_{idx}_y"]), rad, limit, [], 0.05):
             raise GeometryError(
