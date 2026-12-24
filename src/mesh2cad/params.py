@@ -657,6 +657,24 @@ def _side_dir_code(value: float) -> int | None:
     return None
 
 
+def _boss_free_radius(idx: str, scalars: dict[str, float]) -> tuple[str, float] | None:
+    """Radius at the free end of a boss, accounting for boss_N_top_d or boss_N_draft_deg."""
+    top_name = f"boss_{idx}_top_d"
+    if top_name in scalars:
+        return top_name, float(scalars[top_name]) / 2.0
+    diameter = scalars.get(f"boss_{idx}_d")
+    if diameter is None:
+        return None
+    rad = float(diameter) / 2.0
+    draft = scalars.get(f"boss_{idx}_draft_deg")
+    height = scalars.get(f"boss_{idx}_h")
+    if draft is not None and height is not None and abs(float(draft)) < 89.0:
+        tip = rad - float(height) * math.tan(math.radians(float(draft)))
+        if tip < rad:
+            return f"the free end of boss_{idx}", tip
+    return f"boss_{idx}_d", rad
+
+
 def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
     direct = re.fullmatch(r"boss_(\d+)_dir", name)
     if direct:
@@ -701,11 +719,17 @@ def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
     if top_r:
         idx = top_r.group(1)
         height = scalars.get(f"boss_{idx}_h")
-        diameter = scalars.get(f"boss_{idx}_d")
-        if diameter is not None and value >= diameter / 2.0 - 1e-9:
+        free = _boss_free_radius(idx, scalars)
+        if free is not None and value >= free[1] - 1e-9:
+            free_label, free_r = free
+            if free_label.startswith("the free end"):
+                raise GeometryError(
+                    f"{name}={format_number(value)} is at least the radius of {free_label} "
+                    f"({format_number(free_r)} mm)"
+                )
             raise GeometryError(
-                f"{name}={format_number(value)} is at least half of boss_{idx}_d "
-                f"({format_number(diameter / 2.0)} mm)"
+                f"{name}={format_number(value)} is at least half of {free_label} "
+                f"({format_number(free_r)} mm)"
             )
         if height is not None and value > height + 1e-9:
             raise GeometryError(
@@ -737,8 +761,10 @@ def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
                     f"{name}={format_number(value)} closes the boss "
                     f"(tip radius {format_number(tip)} mm)"
                 )
-    if suffix in ("chamfer", "chamfer_w") and diameter is not None and value >= diameter / 2.0:
-        raise GeometryError(f"{name}={format_number(value)} is at least the boss radius")
+    if suffix in ("chamfer", "chamfer_w"):
+        free = _boss_free_radius(idx, scalars)
+        if free is not None and value >= free[1] - 1e-9:
+            raise GeometryError(f"{name}={format_number(value)} is at least the boss radius")
     if suffix in ("chamfer", "chamfer_h") and height is not None:
         if value >= height - 1e-9:
             raise GeometryError(f"{name}={format_number(value)} is at least the boss height")
