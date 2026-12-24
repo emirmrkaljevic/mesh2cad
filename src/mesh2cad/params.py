@@ -1383,15 +1383,30 @@ def _check_combined_bosses(script: Script, scalars, solids, mode: str) -> None:
         host = _Extrusion(
             axis, float(scalars.get(f"{stem}_0", 0.0)), float(length), outline.value, "xy",
         )
-        if _circle_on_host_face(
-                solids, mode, host,
-                float(scalars[f"boss_{idx}_x"]), float(scalars[f"boss_{idx}_y"]),
-                float(value) / 2.0, side):
-            continue
-        raise GeometryError(
-            f"{name}={format_number(float(value))} does not fit: "
-            f"the boss circle leaves the face it sits on"
-        )
+        bx = float(scalars[f"boss_{idx}_x"])
+        by_y = float(scalars[f"boss_{idx}_y"])
+        if not _circle_on_host_face(solids, mode, host, bx, by_y, float(value) / 2.0, side):
+            raise GeometryError(
+                f"{name}={format_number(float(value))} does not fit: "
+                f"the boss circle leaves the face it sits on"
+            )
+        top_name = f"boss_{idx}_top_d"
+        if top_name in scalars:
+            top_d = float(scalars[top_name])
+            if not _circle_on_host_face(solids, mode, host, bx, by_y, top_d / 2.0, side):
+                raise GeometryError(
+                    f"{top_name}={format_number(top_d)} does not fit: "
+                    f"the boss circle leaves the face it sits on"
+                )
+        fillet_key = f"boss_{idx}_fillet"
+        fillet = scalars.get(fillet_key)
+        if fillet is not None and float(fillet) > 0:
+            if not _circle_on_host_face(
+                    solids, mode, host, bx, by_y, float(value) / 2.0 + float(fillet), side):
+                raise GeometryError(
+                    f"{fillet_key}={format_number(float(fillet))} does not fit: "
+                    f"the boss fillet leaves the face it sits on"
+                )
 
 
 def _side_wall_span(outline, code: int, wall: float, along: float, hole_r: float) -> float | None:
