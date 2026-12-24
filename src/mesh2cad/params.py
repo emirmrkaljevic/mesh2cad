@@ -619,6 +619,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_slots(scalars, solids, mode)
         _check_overlaps(scalars, notes, script.scalars())
         _check_slot_overlaps(scalars, notes)
+    _check_corner_rounds(script, scalars)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
     _check_cbore_depth(script, scalars)
@@ -1850,6 +1851,154 @@ def _coaxial_before(idx_a: str, idx_b: str, axis: str, before: dict[str, float] 
     if uv_a is None or uv_b is None:
         return False
     return math.hypot(uv_a[0] - uv_b[0], uv_a[1] - uv_b[1]) <= 1e-6
+
+
+def _corner_round(scalars: dict[str, float]):
+    """``(name, radius, inset)`` of the vertical corner rounds of a rectangular plate.
+
+    ``fillet_r`` and ``outline_fillet_r`` round only the vertical corners, so
+    the sides stay where they are. ``edge_fillet_r`` rounds every edge, so the
+    flat top and bottom faces are also inset by that radius from every side.
+    """
+    if "leg_x" in scalars or "base_x0" in scalars:
+        return None
+    if "edge_fillet_r" in scalars and "base_x" in scalars:
+        return "edge_fillet_r", float(scalars["edge_fillet_r"]), True
+    if "fillet_r" in scalars and "base_x" in scalars:
+        return "fillet_r", float(scalars["fillet_r"]), False
+    if "outline_fillet_r" in scalars and "base_x" not in scalars:
+        return "outline_fillet_r", float(scalars["outline_fillet_r"]), False
+    return None
+
+
+def _is_rectangle(poly) -> bool:
+    if len(poly) != 4:
+        return False
+    xs = {round(float(p[0]), 6) for p in poly}
+    ys = {round(float(p[1]), 6) for p in poly}
+    return len(xs) == 2 and len(ys) == 2
+
+
+def _outside_corner_rounds(poly, x: float, y: float, radius: float, inset: bool, slack: float) -> bool:
+    """True when ``(x, y)`` is off the flat top face because of a rounded edge or corner."""
+    xs = [float(p[0]) for p in poly]
+    ys = [float(p[1]) for p in poly]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    if inset and (x < x0 + radius - slack or x > x1 - radius + slack
+                  or y < y0 + radius - slack or y > y1 - radius + slack):
+        return True
+    for cx, left in ((x0 + radius, True), (x1 - radius, False)):
+        for cy, low in ((y0 + radius, True), (y1 - radius, False)):
+            out_x = x < cx if left else x > cx
+            out_y = y < cy if low else y > cy
+            if out_x and out_y and math.hypot(x - cx, y - cy) > radius + slack:
+                return True
+    return False
+
+
+def _disk_leaves_corner_rounds(poly, x: float, y: float, disk_r: float, radius: float,
+                              inset: bool, slack: float = 0.05) -> bool:
+    """True when a disk on the top or bottom face cuts into a rounded corner or edge."""
+    pts = [(x, y)] + _samples(x, y, disk_r)[1:]
+    if any(_outside_corner_rounds(poly, px, py, radius, inset, slack) for px, py in pts):
+        return True
+    # A disk that swallows a whole corner holds the sharp corner point.
+    xs = [float(p[0]) for p in poly]
+    ys = [float(p[1]) for p in poly]
+    for cx in (min(xs), max(xs)):
+        for cy in (min(ys), max(ys)):
+            if math.hypot(cx - x, cy - y) < disk_r - slack:
+                return True
+    return False
+
+
+def _check_corner_rounds(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse features that cut into the rounded vertical corners of a rectangular plate.
+
+    The wall fit checks use the sharp rectangle, so a Z hole, pattern hole,
+    slot, or boss can still break out through a corner round, and a side hole
+    can break out through the corner round at the end of its side face.
+    """
+    corner = _corner_round(scalars)
+    if corner is None:
+        return
+    solids, mode = _solids(script, scalars)
+    if mode != "single" or len(solids) != 1 or solids[0].axis != "Z":
+        return
+    poly = solids[0].outline
+    if not _is_rectangle(poly):
+        return
+    owner, radius, inset = corner
+    notes = script.notes()
+    xs = [float(p[0]) for p in poly]
+    ys = [float(p[1]) for p in poly]
+    disks = []
+    sides = []
+    for name, value in scalars.items():
+        matched = _HOLE_D.fullmatch(name)
+        if matched:
+            idx = matched.group(1)
+            axis = _hole_axis(idx, scalars, notes) or "Z"
+            _o, rad = _hole_mouth_radius(idx, float(value), scalars, notes)
+            if axis == "Z":
+                if f"hole_{idx}_x" in scalars and f"hole_{idx}_y" in scalars:
+                    disks.append((f"hole_{idx}", scalars[f"hole_{idx}_x"], scalars[f"hole_{idx}_y"], rad))
+            elif axis in ("X", "Y") and not inset:
+                uv = _hole_uv(idx, axis, scalars)
+                if uv is not None:
+                    # The horizontal in-plane coordinate is Y on an X face and X on a Y face.
+                    sides.append((f"hole_{idx}", uv[0], rad, (min(ys), max(ys)) if axis == "X" else (min(xs), max(xs))))
+            continue
+        matched = re.fullmatch(r"boss_(\d+)_d", name)
+        if matched:
+            idx = matched.group(1)
+            if f"boss_{idx}_z" in scalars or f"boss_{idx}_dir" in scalars:
+                continue
+            if f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
+                continue
+            rad = float(value) / 2.0
+            top = scalars.get(f"boss_{idx}_top_d")
+            if top is not None:
+                rad = max(rad, float(top) / 2.0)
+            fillet = scalars.get(f"boss_{idx}_fillet")
+            if fillet is not None and float(fillet) > 0:
+                rad = max(rad, float(value) / 2.0 + float(fillet))
+            disks.append((f"boss_{idx}", scalars[f"boss_{idx}_x"], scalars[f"boss_{idx}_y"], rad))
+    for name in scalars:
+        for regex, kind in ((_ROW_N, "row"), (_GRID_NX, "grid"), (_CIRCLE_N, "circle")):
+            matched = regex.fullmatch(name)
+            if not matched:
+                continue
+            prefix = matched.group(1)
+            diameter = scalars.get(f"{prefix}_d")
+            if diameter is None:
+                continue
+            for px, py in _pattern_centers(prefix, kind, scalars):
+                disks.append((prefix, px, py, float(diameter) / 2.0))
+    for name in scalars:
+        matched = _SLOT_LEN.fullmatch(name)
+        if not matched:
+            continue
+        prefix = matched.group(1)
+        width = scalars.get(f"{prefix}_w")
+        ends = _slot_ends(prefix, scalars)
+        if width is None or len(ends) != 2:
+            continue
+        a, b = ends
+        for k in range(17):
+            t = k / 16.0
+            disks.append((prefix, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, float(width) / 2.0))
+    for feature, x, y, rad in disks:
+        if _disk_leaves_corner_rounds(poly, float(x), float(y), float(rad), radius, inset):
+            what = "a rounded edge of the top or bottom face" if inset else "a rounded vertical corner"
+            raise GeometryError(
+                f"{owner}={format_number(radius)} does not fit: {feature} cuts into {what}"
+            )
+    for feature, horiz, rad, (lo, hi) in sides:
+        if float(horiz) - rad < lo + radius - 0.05 or float(horiz) + rad > hi - radius + 0.05:
+            raise GeometryError(
+                f"{owner}={format_number(radius)} does not fit: {feature} cuts into a rounded vertical corner"
+            )
 
 
 def _check_overlaps(scalars, notes: dict[str, str] | None = None,
