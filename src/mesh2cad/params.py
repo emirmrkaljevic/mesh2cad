@@ -1026,8 +1026,10 @@ def _check_boss_hole_diameter(script: Script, scalars: dict[str, float]) -> None
             continue
         idx = matched.group(1)
         note = notes.get(name, "")
+        on_free_end = True
         found = re.search(r"free end of boss_(\d+)", note)
         if found is None:
+            on_free_end = False
             found = re.search(r"inside boss_(\d+)", note)
         if found is None:
             continue
@@ -1050,9 +1052,14 @@ def _check_boss_hole_diameter(script: Script, scalars: dict[str, float]) -> None
                 if free_d < limit:
                     limit = free_d
                     limit_name = f"the free end of boss_{boss}"
-        if float(hole_d) >= limit - 1e-9:
+        if on_free_end:
+            owner, mouth_r = _hole_mouth_radius(idx, float(hole_d), scalars, notes)
+            check_d = mouth_r * 2.0
+        else:
+            owner, check_d = f"hole_{idx}_d", float(hole_d)
+        if check_d >= limit - 1e-9:
             raise GeometryError(
-                f"hole_{idx}_d={format_number(hole_d)} must be smaller than "
+                f"{owner}={format_number(check_d)} must be smaller than "
                 f"{limit_name} ({format_number(limit)})"
             )
 
