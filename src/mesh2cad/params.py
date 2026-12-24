@@ -1173,6 +1173,7 @@ def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
         varied = draft_corner_radii(param.value, radius, dist)
         if varied is not None and len(varied) == len(centers):
             clearance = [max(radius, top) for _convex, top in varied]
+    notes = script.notes()
     disks = []
     for name, value in scalars.items():
         matched = re.fullmatch(r"(hole|boss)_(\d+)_d", name)
@@ -1181,18 +1182,19 @@ def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
         kind, idx = matched.group(1), matched.group(2)
         if f"{kind}_{idx}_x" not in scalars or f"{kind}_{idx}_y" not in scalars:
             continue
-        rad = float(value) / 2.0
-        owner = name
-        if kind == "boss":
+        if kind == "hole":
+            owner, rad = _hole_mouth_radius(idx, float(value), scalars, notes)
+        else:
+            rad = float(value) / 2.0
+            owner = name
             top = scalars.get(f"boss_{idx}_top_d")
             if top is not None and float(top) / 2.0 > rad:
                 rad = float(top) / 2.0
                 owner = f"boss_{idx}_top_d"
-        if kind == "hole":
-            for wider in (f"hole_{idx}_cbore_d", f"hole_{idx}_csk_d"):
-                if wider in scalars and float(scalars[wider]) / 2.0 > rad:
-                    rad = float(scalars[wider]) / 2.0
-                    owner = wider
+            fillet = scalars.get(f"boss_{idx}_fillet")
+            if fillet is not None and float(fillet) > 0 and float(value) / 2.0 + float(fillet) > rad:
+                rad = float(value) / 2.0 + float(fillet)
+                owner = f"boss_{idx}_fillet"
         disks.append((owner, scalars[f"{kind}_{idx}_x"], scalars[f"{kind}_{idx}_y"], rad))
     for name, x, y, rad in disks:
         for (cx, cy), limit in zip(centers, clearance):
