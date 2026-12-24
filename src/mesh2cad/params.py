@@ -606,6 +606,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_scalar(name, value, param.kind, scalars)
     _check_features(scalars, notes)
     _check_boss_blind_depth(script, scalars)
+    _check_inner_chamfer_span(script, scalars)
     _check_boss_hole_diameter(script, scalars)
     _check_outline_fillet(script, scalars)
     _check_extrude_draft(script, scalars)
@@ -948,6 +949,44 @@ def _drill_tip_height(scalars: dict[str, float], idx: str) -> float:
     return (float(diam) / 2.0) / math.tan(half)
 
 
+def _hole_axis_span(script: Script, scalars: dict[str, float], idx: str, notes: dict[str, str]):
+    """Length of the part along a hole axis on a single outline or combined extrusion.
+
+    A union writes the span of the face a hole opens on as ``hole_N_z0`` and
+    ``hole_N_z1`` (or x0/x1, y0/y1). Otherwise each extrusion bounds the part
+    along the axis: an intersection ends at the innermost bounds, and a union
+    or a single extrusion at the outermost. Returns ``(span, label)``.
+    """
+    axis = _hole_axis(idx, scalars, notes) or "Z"
+    a = axis.lower()
+    start = scalars.get(f"hole_{idx}_{a}0")
+    end = scalars.get(f"hole_{idx}_{a}1")
+    if start is not None and end is not None and float(end) > float(start):
+        return float(end) - float(start), f"hole_{idx}_{a}1 - hole_{idx}_{a}0"
+    solids, mode = _solids(script, scalars)
+    if not solids or "base_t" in scalars:
+        return None
+    spans = [_span_of(solid, axis.lower()) for solid in solids]
+    if mode == "intersect":
+        lo = max(item[0] for item in spans)
+        hi = min(item[1] for item in spans)
+        label = f"the part span along {axis}"
+    else:
+        lo = min(item[0] for item in spans)
+        hi = max(item[1] for item in spans)
+        label = "extrude_len" if len(solids) == 1 else f"the part span along {axis}"
+    if hi - lo <= 1e-9:
+        return None
+    return hi - lo, label
+
+
+def _inner_chamfer(idx: str, scalars: dict[str, float], notes: dict[str, str]) -> float:
+    key = f"hole_{idx}_chamfer"
+    if key in scalars and "inner end of the blind hole" in notes.get(key, ""):
+        return float(scalars[key])
+    return 0.0
+
+
 def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
     """A blind hole has to stop short of the far face.
 
@@ -987,6 +1026,10 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
                 continue
             limit = float(scalars[span_key])
             limit_note = f"{span_key} is {format_number(limit)} mm"
+        elif "boss_" not in note and (span := _hole_axis_span(script, scalars, idx, notes)) is not None:
+            # Single outline and combined-extrusion scripts say "blind depth from the +Z end".
+            limit, span_label = span
+            limit_note = f"{span_label} is {format_number(limit)} mm"
         else:
             continue
         tip = _drill_tip_height(scalars, idx)
@@ -1009,6 +1052,38 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
         raise GeometryError(
             f"{name}={format_number(value)} breaks through the plate ({limit_note})"
         )
+
+
+def _check_inner_chamfer_span(script: Script, scalars: dict[str, float]) -> None:
+    """A blind hole plus the taper at its inner end has to stop short of the far end.
+
+    Box and single-outline scripts already get this from the hole chamfer
+    checks. Combined-extrusion scripts have no ``base_t`` or ``extrude_len``,
+    so the span along the hole axis is used here.
+    """
+    notes = script.notes()
+    if "base_t" in scalars or "extrude_len" in scalars:
+        return
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"hole_(\d+)_depth", name)
+        if matched is None:
+            continue
+        idx = matched.group(1)
+        if "boss_" in notes.get(name, ""):
+            continue
+        inner = _inner_chamfer(idx, scalars, notes)
+        if inner <= 0.0:
+            continue
+        span = _hole_axis_span(script, scalars, idx, notes)
+        if span is None:
+            continue
+        limit, span_label = span
+        reach = float(value) + inner
+        if reach >= limit - 1e-9:
+            raise GeometryError(
+                f"hole_{idx}_chamfer={format_number(inner)} with {name}={format_number(value)} "
+                f"breaks through the part ({span_label} is {format_number(limit)} mm)"
+            )
 
 
 def _check_boss_hole_diameter(script: Script, scalars: dict[str, float]) -> None:
