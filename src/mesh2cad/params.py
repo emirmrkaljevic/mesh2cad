@@ -2197,9 +2197,18 @@ def _check_slots(scalars, solids, mode: str) -> None:
         width = scalars.get(f"{prefix}_w")
         if width is None:
             continue
-        for x, y in _slot_ends(prefix, scalars):
+        ends = _slot_ends(prefix, scalars)
+        for x, y in ends:
             _require_fit(f"{prefix}_w", width / 2.0, "Z", (x, y), solids, mode,
                          label=f"{prefix}_w")
+        if len(ends) == 2:
+            a, b = ends
+            for k in range(1, 16):
+                t = k / 16.0
+                px = a[0] + (b[0] - a[0]) * t
+                py = a[1] + (b[1] - a[1]) * t
+                _require_fit(f"{prefix}_w", width / 2.0, "Z", (px, py), solids, mode,
+                             label=f"{prefix}_w")
 
 
 def _segment_distance(a, b, c, d) -> float:
