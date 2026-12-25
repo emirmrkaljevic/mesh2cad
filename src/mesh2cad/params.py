@@ -1347,11 +1347,38 @@ def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
                 rad = float(value) / 2.0 + float(fillet)
                 owner = f"boss_{idx}_fillet"
         disks.append((owner, scalars[f"{kind}_{idx}_x"], scalars[f"{kind}_{idx}_y"], rad))
+    for name in scalars:
+        for regex, kind in ((_ROW_N, "row"), (_GRID_NX, "grid"), (_CIRCLE_N, "circle")):
+            matched = regex.fullmatch(name)
+            if not matched:
+                continue
+            prefix = matched.group(1)
+            diam = scalars.get(f"{prefix}_d")
+            if diam is None:
+                continue
+            for px, py in _pattern_centers(prefix, kind, scalars):
+                disks.append((f"{prefix}_d", px, py, float(diam) / 2.0))
     for name, x, y, rad in disks:
         for (cx, cy), limit in zip(centers, clearance):
             if math.hypot(float(x) - cx, float(y) - cy) + 0.05 < limit + rad:
                 raise GeometryError(
                     f"{name}={format_number(rad * 2.0)} does not fit: it crosses "
+                    f"a rounded corner of the outline"
+                )
+    for name in scalars:
+        matched = _SLOT_LEN.fullmatch(name)
+        if not matched:
+            continue
+        prefix = matched.group(1)
+        width = scalars.get(f"{prefix}_w")
+        ends = _slot_ends(prefix, scalars)
+        if width is None or len(ends) != 2:
+            continue
+        rad = float(width) / 2.0
+        for (cx, cy), limit in zip(centers, clearance):
+            if _segment_distance(ends[0], ends[1], (cx, cy), (cx, cy)) + 0.05 < limit + rad:
+                raise GeometryError(
+                    f"{prefix}_w={format_number(width)} does not fit: it crosses "
                     f"a rounded corner of the outline"
                 )
 
