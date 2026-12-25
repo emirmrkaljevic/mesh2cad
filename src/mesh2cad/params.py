@@ -2073,11 +2073,28 @@ def _check_slots(scalars, solids, mode: str) -> None:
     requires, and short of the plate thickness. Reaching ``base_t`` opens
     the far face, so that edit is a through cut and is refused.
     """
-    thick_key = "base_t" if "base_t" in scalars else ("extrude_len" if "extrude_len" in scalars else None)
-    if thick_key is not None:
-        thick = scalars[thick_key]
+    thick = None
+    thick_key = None
+    if "base_t" in scalars:
+        thick = float(scalars["base_t"])
+        thick_key = "base_t"
+    elif "extrude_len" in scalars:
+        thick = float(scalars["extrude_len"])
+        thick_key = "extrude_len"
+    elif solids:
+        spans = [_span_of(solid, "z") for solid in solids]
+        if mode == "intersect":
+            lo = max(item[0] for item in spans)
+            hi = min(item[1] for item in spans)
+        else:
+            lo = min(item[0] for item in spans)
+            hi = max(item[1] for item in spans)
+        if hi - lo > 1e-9:
+            thick = hi - lo
+            thick_key = "the part span along Z"
+    if thick is not None:
         for name, value in scalars.items():
-            if re.fullmatch(r"slot_\d+_depth", name) and float(value) >= float(thick) - 1e-9:
+            if re.fullmatch(r"slot_\d+_depth", name) and float(value) >= thick - 1e-9:
                 raise GeometryError(
                     f"{name}={format_number(value)} breaks through the plate "
                     f"({thick_key} is {format_number(thick)} mm)"
