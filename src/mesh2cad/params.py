@@ -1437,6 +1437,58 @@ def _check_extrude_draft(script: Script, scalars: dict[str, float]) -> None:
                 f"{owner}={format_number(rad * 2.0)} does not fit: "
                 f"the hole leaves the drafted outline"
             )
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"boss_(\d+)_d", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        if f"boss_{idx}_dir" in scalars:
+            continue
+        if f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
+            continue
+        if float(scalars.get(f"boss_{idx}_side", 1.0)) < 0.0:
+            continue
+        rad = float(value) / 2.0
+        owner = name
+        fillet = scalars.get(f"boss_{idx}_fillet")
+        if fillet is not None and float(fillet) > 0.0:
+            rad += float(fillet)
+            owner = f"boss_{idx}_fillet"
+        if not _circle_inside(
+                (scalars[f"boss_{idx}_x"], scalars[f"boss_{idx}_y"]), rad, top, [], 0.05):
+            raise GeometryError(
+                f"{owner}={format_number(rad * 2.0)} does not fit: "
+                f"the boss leaves the drafted top outline"
+            )
+    for name in scalars:
+        for regex, kind in ((_ROW_N, "row"), (_GRID_NX, "grid"), (_CIRCLE_N, "circle")):
+            matched = regex.fullmatch(name)
+            if not matched:
+                continue
+            prefix = matched.group(1)
+            diam = scalars.get(f"{prefix}_d")
+            if diam is None:
+                continue
+            for px, py in _pattern_centers(prefix, kind, scalars):
+                if not _circle_inside((px, py), float(diam) / 2.0, limit, [], 0.05):
+                    raise GeometryError(
+                        f"{prefix}_d={format_number(diam)} does not fit: "
+                        f"the pattern leaves the drafted outline"
+                    )
+    for name in scalars:
+        matched = _SLOT_LEN.fullmatch(name)
+        if not matched:
+            continue
+        prefix = matched.group(1)
+        width = scalars.get(f"{prefix}_w")
+        if width is None:
+            continue
+        for sx, sy in _slot_ends(prefix, scalars):
+            if not _circle_inside((sx, sy), float(width) / 2.0, limit, [], 0.05):
+                raise GeometryError(
+                    f"{prefix}_w={format_number(width)} does not fit: "
+                    f"the slot leaves the drafted outline"
+                )
 
 
 def _check_outline_bosses(scalars, solids, mode: str) -> None:
