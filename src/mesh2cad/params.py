@@ -2043,11 +2043,15 @@ def _check_corner_rounds(script: Script, scalars: dict[str, float]) -> None:
             if axis == "Z":
                 if f"hole_{idx}_x" in scalars and f"hole_{idx}_y" in scalars:
                     disks.append((f"hole_{idx}", scalars[f"hole_{idx}_x"], scalars[f"hole_{idx}_y"], rad))
-            elif axis in ("X", "Y") and not inset:
+            elif axis in ("X", "Y"):
                 uv = _hole_uv(idx, axis, scalars)
                 if uv is not None:
-                    # The horizontal in-plane coordinate is Y on an X face and X on a Y face.
-                    sides.append((f"hole_{idx}", uv[0], rad, (min(ys), max(ys)) if axis == "X" else (min(xs), max(xs))))
+                    # The horizontal in-plane coordinate is Y on an X face and X on a Y face;
+                    # uv[1] is Z on both faces.
+                    sides.append((
+                        f"hole_{idx}", uv[0], uv[1], rad,
+                        (min(ys), max(ys)) if axis == "X" else (min(xs), max(xs)),
+                    ))
             continue
         matched = re.fullmatch(r"boss_(\d+)_d", name)
         if matched:
@@ -2094,10 +2098,16 @@ def _check_corner_rounds(script: Script, scalars: dict[str, float]) -> None:
             raise GeometryError(
                 f"{owner}={format_number(radius)} does not fit: {feature} cuts into {what}"
             )
-    for feature, horiz, rad, (lo, hi) in sides:
+    z0 = float(solids[0].origin)
+    z1 = z0 + float(solids[0].length)
+    for feature, horiz, vert, rad, (lo, hi) in sides:
         if float(horiz) - rad < lo + radius - 0.05 or float(horiz) + rad > hi - radius + 0.05:
             raise GeometryError(
                 f"{owner}={format_number(radius)} does not fit: {feature} cuts into a rounded vertical corner"
+            )
+        if inset and (float(vert) - rad < z0 + radius - 0.05 or float(vert) + rad > z1 - radius + 0.05):
+            raise GeometryError(
+                f"{owner}={format_number(radius)} does not fit: {feature} cuts into a rounded edge of the side face"
             )
 
 
