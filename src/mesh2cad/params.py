@@ -902,7 +902,8 @@ def _check_features(scalars: dict[str, float], notes: dict[str, str] | None = No
         elif "extrude_len" in scalars:
             span = float(scalars["extrude_len"])
             span_label = "extrude_len"
-        elif script is not None and (axis_span := _hole_axis_span(script, scalars, idx, notes or {})) is not None:
+        elif (script is not None and "inner end of the blind hole" not in note
+                and (axis_span := _hole_axis_span(script, scalars, idx, notes or {})) is not None):
             span, span_label = axis_span
         if "inner end of the blind hole" in note:
             if diam is not None and value >= diam / 2.0 - 1e-9:
