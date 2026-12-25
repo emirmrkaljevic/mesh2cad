@@ -1731,6 +1731,17 @@ def _check_side_bosses(scalars, solid) -> None:
                         f"{top_name}={format_number(top)} does not fit: "
                         f"the boss circle leaves the side wall"
                     )
+            fillet_key = f"boss_{idx}_fillet"
+            boss_fillet = scalars.get(fillet_key)
+            if boss_fillet is not None and float(boss_fillet) > 0:
+                _fillet_edge, fillet_reason = side_wall_match(
+                    outline, code, along, radius + float(boss_fillet), z, z0, length, fillet, slack=0.05,
+                )
+                if fillet_reason is not None:
+                    raise GeometryError(
+                        f"{fillet_key}={format_number(float(boss_fillet))} does not fit: "
+                        f"the boss fillet leaves the side wall"
+                    )
             depth_name = f"boss_{idx}_hole_depth"
             if depth_name in scalars and f"boss_{idx}_h" in scalars and _edge is not None:
                 hole_depth = float(scalars[depth_name])
