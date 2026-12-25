@@ -604,7 +604,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         if param is None or not isinstance(param.value, float):
             continue
         _check_scalar(name, value, param.kind, scalars)
-    _check_features(scalars, notes)
+    _check_features(scalars, notes, script)
     _check_boss_blind_depth(script, scalars)
     _check_inner_chamfer_span(script, scalars)
     _check_boss_hole_diameter(script, scalars)
@@ -778,7 +778,8 @@ def _check_boss(name: str, value: float, scalars: dict[str, float]) -> None:
             )
 
 
-def _check_features(scalars: dict[str, float], notes: dict[str, str] | None = None) -> None:
+def _check_features(scalars: dict[str, float], notes: dict[str, str] | None = None,
+                    script: Script | None = None) -> None:
     if all(k in scalars for k in ("fillet_r", "leg_x", "leg_y", "base_x", "base_y")):
         leg_x, leg_y = scalars["leg_x"], scalars["leg_y"]
         base_x, base_y = scalars["base_x"], scalars["base_y"]
@@ -855,6 +856,8 @@ def _check_features(scalars: dict[str, float], notes: dict[str, str] | None = No
             elif "extrude_len" in scalars:
                 span = float(scalars["extrude_len"])
                 span_label = "extrude_len"
+            elif script is not None and (axis_span := _hole_axis_span(script, scalars, idx, notes or {})) is not None:
+                span, span_label = axis_span
             if span is not None and value >= span - 1e-9:
                 raise GeometryError(
                     f"{name}={format_number(value)} is at least {span_label} "
@@ -899,6 +902,8 @@ def _check_features(scalars: dict[str, float], notes: dict[str, str] | None = No
         elif "extrude_len" in scalars:
             span = float(scalars["extrude_len"])
             span_label = "extrude_len"
+        elif script is not None and (axis_span := _hole_axis_span(script, scalars, idx, notes or {})) is not None:
+            span, span_label = axis_span
         if "inner end of the blind hole" in note:
             if diam is not None and value >= diam / 2.0 - 1e-9:
                 raise GeometryError(
