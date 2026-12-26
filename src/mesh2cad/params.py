@@ -1026,10 +1026,22 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
         if found:
             boss = found.group(1)
             height = scalars.get(f"boss_{boss}_h")
-            if height is None or length is None:
+            if height is None:
                 continue
+            length_key = "extrude_len"
+            if length is None:
+                host_match = re.search(
+                    r"height (?:above|below) (extrude_[A-Za-z0-9]+)",
+                    notes.get(f"boss_{boss}_h", ""),
+                )
+                if host_match is None:
+                    continue
+                length_key = f"{host_match.group(1)}_len"
+                length = scalars.get(length_key)
+                if length is None:
+                    continue
             limit = float(height) + float(length)
-            limit_note = f"boss_{boss}_h + extrude_len is {format_number(limit)} mm"
+            limit_note = f"boss_{boss}_h + {length_key} is {format_number(limit)} mm"
         elif "cylindrical depth from the" in note and length is not None:
             limit = float(length)
             limit_note = f"extrude_len is {format_number(limit)} mm"
