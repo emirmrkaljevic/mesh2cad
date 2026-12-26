@@ -618,6 +618,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_patterns(scalars, solids, mode)
         _check_slots(scalars, solids, mode)
         _check_overlaps(scalars, notes, script.scalars())
+        _check_boss_overlaps(script, scalars, solids, mode)
         _check_slot_overlaps(scalars, notes)
     _check_corner_rounds(script, scalars)
     # Depth limits come after the fit checks, so a countersink or counterbore
@@ -2203,6 +2204,82 @@ def _check_overlaps(scalars, notes: dict[str, str] | None = None,
                 if _coaxial_before(idx_a, idx_b, axis, before):
                     continue
                 _check_disk_overlaps([(owner_a, ua, va, ra), (owner_b, ub, vb, rb)])
+
+
+def _boss_footprint_radius(idx: str, diameter: float,
+                           scalars: dict[str, float]) -> tuple[str, float]:
+    """Widest radius a boss occupies on its host face, and its owning parameter."""
+    owner, radius = f"boss_{idx}_d", diameter / 2.0
+    top_key = f"boss_{idx}_top_d"
+    if top_key in scalars and float(scalars[top_key]) / 2.0 > radius:
+        owner, radius = top_key, float(scalars[top_key]) / 2.0
+    fillet_key = f"boss_{idx}_fillet"
+    fillet = scalars.get(fillet_key)
+    if fillet is not None and float(fillet) > 0.0 and diameter / 2.0 + float(fillet) > radius:
+        owner, radius = fillet_key, diameter / 2.0 + float(fillet)
+    return owner, radius
+
+
+def _check_boss_overlaps(script: Script, scalars: dict[str, float], solids, mode: str) -> None:
+    """Refuse an edit where two bosses on the same face cut into each other."""
+    notes = script.notes()
+    z_groups: dict[tuple[int, str | None], list[tuple[str, float, float, float]]] = {}
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"boss_(\d+)_d", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        if f"boss_{idx}_dir" in scalars or f"boss_{idx}_z" in scalars:
+            continue
+        if f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
+            continue
+        side = -1 if float(scalars.get(f"boss_{idx}_side", 1.0)) < 0.0 else 1
+        host: str | None = None
+        if mode != "single":
+            found = re.search(
+                r"height (?:above|below) (extrude_[A-Za-z0-9]+)",
+                notes.get(f"boss_{idx}_h", ""),
+            )
+            if not found:
+                continue
+            host = found.group(1)
+        owner, radius = _boss_footprint_radius(idx, float(value), scalars)
+        z_groups.setdefault((side, host), []).append(
+            (owner, float(scalars[f"boss_{idx}_x"]), float(scalars[f"boss_{idx}_y"]), radius)
+        )
+    for disks in z_groups.values():
+        _check_disk_overlaps(disks)
+
+    if mode != "single" or len(solids) != 1 or solids[0].axis != "Z" or "extrude_len" not in scalars:
+        return
+    from .extrude import side_wall_match
+
+    outline = solids[0].outline
+    z0 = float(scalars.get("extrude_0", 0.0))
+    length = float(scalars["extrude_len"])
+    fillet = float(scalars.get("outline_fillet_r", 0.0))
+    side_groups: dict[tuple[int, float], list[tuple[str, float, float, float]]] = {}
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"boss_(\d+)_dir", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        code = _side_dir_code(value)
+        if code is None or f"boss_{idx}_d" not in scalars or f"boss_{idx}_z" not in scalars:
+            continue
+        along_name = f"boss_{idx}_y" if abs(code) == 1 else f"boss_{idx}_x"
+        if along_name not in scalars:
+            continue
+        along = float(scalars[along_name])
+        z = float(scalars[f"boss_{idx}_z"])
+        edge, reason = side_wall_match(outline, code, along, 0.0, z, z0, length, fillet, slack=0.05)
+        if reason is not None or edge is None:
+            continue
+        owner, radius = _boss_footprint_radius(idx, float(scalars[f"boss_{idx}_d"]), scalars)
+        key = (code, round(float(edge["coord"]), 3))
+        side_groups.setdefault(key, []).append((owner, along, z, radius))
+    for disks in side_groups.values():
+        _check_disk_overlaps(disks)
 
 
 def _slot_ends(prefix: str, scalars: dict[str, float]):
