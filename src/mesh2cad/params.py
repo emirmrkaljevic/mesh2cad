@@ -2130,7 +2130,20 @@ def _check_corner_rounds(script: Script, scalars: dict[str, float]) -> None:
         matched = re.fullmatch(r"boss_(\d+)_d", name)
         if matched:
             idx = matched.group(1)
-            if f"boss_{idx}_z" in scalars or f"boss_{idx}_dir" in scalars:
+            if f"boss_{idx}_dir" in scalars:
+                code = _side_dir_code(scalars[f"boss_{idx}_dir"])
+                if code is None or f"boss_{idx}_z" not in scalars:
+                    continue
+                along_name = f"boss_{idx}_y" if abs(code) == 1 else f"boss_{idx}_x"
+                if along_name not in scalars:
+                    continue
+                _owner, rad = _boss_footprint_radius(idx, float(value), scalars)
+                sides.append((
+                    f"boss_{idx}", scalars[along_name], scalars[f"boss_{idx}_z"], rad,
+                    (min(ys), max(ys)) if abs(code) == 1 else (min(xs), max(xs)),
+                ))
+                continue
+            if f"boss_{idx}_z" in scalars:
                 continue
             if f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
                 continue
