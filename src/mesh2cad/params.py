@@ -675,6 +675,8 @@ def _boss_free_radius(idx: str, scalars: dict[str, float]) -> tuple[str, float] 
         tip = rad - float(height) * math.tan(math.radians(float(draft)))
         if tip < rad:
             return f"the free end of boss_{idx}", tip
+        if tip > rad:
+            return f"boss_{idx}_draft_deg", tip
     return f"boss_{idx}_d", rad
 
 
@@ -1384,16 +1386,7 @@ def _check_outline_fillet(script: Script, scalars: dict[str, float]) -> None:
         if kind == "hole":
             owner, rad = _hole_mouth_radius(idx, float(value), scalars, notes)
         else:
-            rad = float(value) / 2.0
-            owner = name
-            top = scalars.get(f"boss_{idx}_top_d")
-            if top is not None and float(top) / 2.0 > rad:
-                rad = float(top) / 2.0
-                owner = f"boss_{idx}_top_d"
-            fillet = scalars.get(f"boss_{idx}_fillet")
-            if fillet is not None and float(fillet) > 0 and float(value) / 2.0 + float(fillet) > rad:
-                rad = float(value) / 2.0 + float(fillet)
-                owner = f"boss_{idx}_fillet"
+            owner, rad = _boss_footprint_radius(idx, float(value), scalars)
         disks.append((owner, scalars[f"{kind}_{idx}_x"], scalars[f"{kind}_{idx}_y"], rad))
     for name in scalars:
         for regex, kind in ((_ROW_N, "row"), (_GRID_NX, "grid"), (_CIRCLE_N, "circle")):
@@ -1794,6 +1787,18 @@ def _check_side_bosses(scalars, solid) -> None:
                         f"{top_name}={format_number(top)} does not fit: "
                         f"the boss circle leaves the side wall"
                     )
+            draft = scalars.get(f"boss_{idx}_draft_deg")
+            if top_name not in scalars and draft is not None:
+                free = _boss_free_radius(idx, scalars)
+                if free is not None and free[1] > radius:
+                    _free_edge, free_reason = side_wall_match(
+                        outline, code, along, free[1], z, z0, length, fillet, slack=0.05,
+                    )
+                    if free_reason is not None:
+                        raise GeometryError(
+                            f"boss_{idx}_draft_deg={format_number(float(draft))} does not fit: "
+                            f"the boss free end leaves the side wall"
+                        )
             fillet_key = f"boss_{idx}_fillet"
             boss_fillet = scalars.get(fillet_key)
             if boss_fillet is not None and float(boss_fillet) > 0:
@@ -2147,13 +2152,7 @@ def _check_corner_rounds(script: Script, scalars: dict[str, float]) -> None:
                 continue
             if f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
                 continue
-            rad = float(value) / 2.0
-            top = scalars.get(f"boss_{idx}_top_d")
-            if top is not None:
-                rad = max(rad, float(top) / 2.0)
-            fillet = scalars.get(f"boss_{idx}_fillet")
-            if fillet is not None and float(fillet) > 0:
-                rad = max(rad, float(value) / 2.0 + float(fillet))
+            _owner, rad = _boss_footprint_radius(idx, float(value), scalars)
             disks.append((f"boss_{idx}", scalars[f"boss_{idx}_x"], scalars[f"boss_{idx}_y"], rad))
     for name in scalars:
         for regex, kind in ((_ROW_N, "row"), (_GRID_NX, "grid"), (_CIRCLE_N, "circle")):
@@ -2238,6 +2237,10 @@ def _boss_footprint_radius(idx: str, diameter: float,
     top_key = f"boss_{idx}_top_d"
     if top_key in scalars and float(scalars[top_key]) / 2.0 > radius:
         owner, radius = top_key, float(scalars[top_key]) / 2.0
+    if top_key not in scalars:
+        free = _boss_free_radius(idx, scalars)
+        if free is not None and free[1] > radius:
+            owner, radius = f"boss_{idx}_draft_deg", free[1]
     fillet_key = f"boss_{idx}_fillet"
     fillet = scalars.get(fillet_key)
     if fillet is not None and float(fillet) > 0.0 and diameter / 2.0 + float(fillet) > radius:
