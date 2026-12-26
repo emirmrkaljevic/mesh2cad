@@ -1484,7 +1484,14 @@ def _check_extrude_draft(script: Script, scalars: dict[str, float]) -> None:
         width = scalars.get(f"{prefix}_w")
         if width is None:
             continue
-        for sx, sy in _slot_ends(prefix, scalars):
+        ends = _slot_ends(prefix, scalars)
+        points = list(ends)
+        if len(ends) == 2:
+            a, b = ends
+            for k in range(1, 16):
+                t = k / 16.0
+                points.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+        for sx, sy in points:
             if not _circle_inside((sx, sy), float(width) / 2.0, limit, [], 0.05):
                 raise GeometryError(
                     f"{prefix}_w={format_number(width)} does not fit: "
