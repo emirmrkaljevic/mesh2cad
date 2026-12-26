@@ -1704,6 +1704,14 @@ def _check_side_bosses(scalars, solid) -> None:
             if top_name in scalars and float(scalars[top_name]) < limit:
                 limit = float(scalars[top_name])
                 limit_name = top_name
+            draft = scalars.get(f"boss_{idx}_draft_deg")
+            height = scalars.get(f"boss_{idx}_h")
+            if top_name not in scalars and draft is not None and height is not None:
+                if abs(float(draft)) < 89.0:
+                    free_d = boss_d - 2.0 * float(height) * math.tan(math.radians(float(draft)))
+                    if free_d < limit:
+                        limit = free_d
+                        limit_name = f"the free end of boss_{idx}"
             if hole_d >= limit - 1e-9:
                 raise GeometryError(
                     f"{hole_name}={format_number(hole_d)} must be smaller than "
