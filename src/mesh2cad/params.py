@@ -936,10 +936,16 @@ def _check_features(scalars: dict[str, float], notes: dict[str, str] | None = No
                         f"({format_number(span)} mm)"
                     )
                 if depth is None:
-                    bot_rim = scalars.get(f"hole_{idx}_bot_rim_r")
-                    if bot_rim is not None and value + float(bot_rim) >= span - 1e-9:
+                    chamfer_end = _note_end(note)
+                    opp_key = (
+                        f"hole_{idx}_rim_r"
+                        if chamfer_end is not None and chamfer_end.startswith("-")
+                        else f"hole_{idx}_bot_rim_r"
+                    )
+                    opp_rim = scalars.get(opp_key)
+                    if opp_rim is not None and value + float(opp_rim) >= span - 1e-9:
                         raise GeometryError(
-                            f"{name}={format_number(value)} and hole_{idx}_bot_rim_r={format_number(bot_rim)} "
+                            f"{name}={format_number(value)} and {opp_key}={format_number(opp_rim)} "
                             f"do not both fit in {span_label} ({format_number(span)} mm)"
                         )
 
@@ -1225,10 +1231,15 @@ def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
                     f"do not both fit in {span_key} ({format_number(span)} mm)"
                 )
             if depth is None:
-                bot_rim = scalars.get(f"hole_{idx}_bot_rim_r")
-                if bot_rim is not None and float(value) + float(bot_rim) >= span - 1e-9:
+                opp_key = (
+                    f"hole_{idx}_rim_r"
+                    if cbore_end is not None and cbore_end.startswith("-")
+                    else f"hole_{idx}_bot_rim_r"
+                )
+                opp_rim = scalars.get(opp_key)
+                if opp_rim is not None and float(value) + float(opp_rim) >= span - 1e-9:
                     raise GeometryError(
-                        f"{name}={format_number(value)} and hole_{idx}_bot_rim_r={format_number(bot_rim)} "
+                        f"{name}={format_number(value)} and {opp_key}={format_number(opp_rim)} "
                         f"do not both fit in {span_key} ({format_number(span)} mm)"
                     )
 
@@ -1298,12 +1309,17 @@ def _check_csk_depth(script: Script, scalars: dict[str, float]) -> None:
                     f"{format_number(chamfer)} in {span_key} ({format_number(span)} mm)"
                 )
             if depth is None:
-                bot_rim = scalars.get(f"hole_{idx}_bot_rim_r")
-                if bot_rim is not None and csk_depth + float(bot_rim) >= span - 1e-9:
+                opp_key = (
+                    f"hole_{idx}_rim_r"
+                    if csk_end is not None and csk_end.startswith("-")
+                    else f"hole_{idx}_bot_rim_r"
+                )
+                opp_rim = scalars.get(opp_key)
+                if opp_rim is not None and csk_depth + float(opp_rim) >= span - 1e-9:
                     raise GeometryError(
                         f"{name}={format_number(value)} makes the countersink "
-                        f"({format_number(csk_depth)} mm) collide with hole_{idx}_bot_rim_r="
-                        f"{format_number(bot_rim)} in {span_key} ({format_number(span)} mm)"
+                        f"({format_number(csk_depth)} mm) collide with {opp_key}="
+                        f"{format_number(opp_rim)} in {span_key} ({format_number(span)} mm)"
                     )
 
 
