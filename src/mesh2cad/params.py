@@ -1144,6 +1144,24 @@ def _check_boss_hole_diameter(script: Script, scalars: dict[str, float]) -> None
                 f"{owner}={format_number(check_d)} must be smaller than "
                 f"{limit_name} ({format_number(limit)})"
             )
+        if on_free_end:
+            _check_boss_free_end_edge(boss, check_d / 2.0, owner, scalars)
+
+
+def _check_boss_free_end_edge(boss_idx: str, hole_r: float, hole_label: str,
+                              scalars: dict[str, float]) -> None:
+    """A free-end round or chamfer on a boss must leave room outside a coaxial hole."""
+    free = _boss_free_radius(boss_idx, scalars)
+    if free is None:
+        return
+    annulus = free[1] - hole_r
+    for key in (f"boss_{boss_idx}_top_r", f"boss_{boss_idx}_chamfer", f"boss_{boss_idx}_chamfer_w"):
+        val = scalars.get(key)
+        if val is not None and float(val) >= annulus - 1e-9:
+            raise GeometryError(
+                f"{key}={format_number(float(val))} cuts into {hole_label} "
+                f"(the boss free-end wall is {format_number(annulus)} mm wide)"
+            )
 
 
 def _note_end(note: str) -> str | None:
@@ -1717,6 +1735,7 @@ def _check_side_bosses(scalars, solid) -> None:
                     f"{hole_name}={format_number(hole_d)} must be smaller than "
                     f"{limit_name} ({format_number(limit)})"
                 )
+            _check_boss_free_end_edge(idx, hole_d / 2.0, hole_name, scalars)
         along_name = f"boss_{idx}_y" if abs(code) == 1 else f"boss_{idx}_x"
         other_name = f"boss_{idx}_x" if abs(code) == 1 else f"boss_{idx}_y"
         if along_name not in scalars:
