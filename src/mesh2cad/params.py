@@ -2426,16 +2426,42 @@ def _check_slot_overlaps(scalars, notes: dict[str, str] | None = None) -> None:
         ends = _slot_ends(prefix, scalars)
         if width is None or len(ends) != 2:
             continue
-        slots.append((prefix, ends[0], ends[1], float(width) / 2.0))
+        # A blind slot opens on the top face unless its depth note says bottom face.
+        slot_side = None
+        if f"{prefix}_depth" in scalars:
+            note = (notes or {}).get(f"{prefix}_depth", "")
+            slot_side = -1 if "bottom face" in note else 1
+        slots.append((prefix, ends[0], ends[1], float(width) / 2.0, slot_side))
     if not slots:
         return
+    bosses = []
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"boss_(\d+)_d", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        if f"boss_{idx}_dir" in scalars or f"boss_{idx}_z" in scalars:
+            continue
+        if f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
+            continue
+        boss_owner, boss_r = _boss_footprint_radius(idx, float(value), scalars)
+        boss_side = -1 if float(scalars.get(f"boss_{idx}_side", 1.0)) < 0.0 else 1
+        bosses.append((
+            boss_owner, float(scalars[f"boss_{idx}_x"]), float(scalars[f"boss_{idx}_y"]),
+            boss_r, boss_side,
+        ))
     disks = _hole_disks(scalars, notes)
-    for i, (prefix, a, b, radius) in enumerate(slots):
+    for i, (prefix, a, b, radius, slot_side) in enumerate(slots):
+        for boss_owner, bx, by, boss_r, boss_side in bosses:
+            if slot_side is not None and boss_side != slot_side:
+                continue
+            if _segment_distance(a, b, (bx, by), (bx, by)) + 1e-6 < radius + boss_r:
+                raise GeometryError(f"{prefix}_w overlaps {boss_owner}")
         for hole, x, y, hole_r in disks:
             gap = _segment_distance(a, b, (x, y), (x, y))
             if gap + 1e-6 < radius + hole_r:
                 raise GeometryError(f"{prefix}_w overlaps {hole}")
-        for other, c, d, other_r in slots[i + 1:]:
+        for other, c, d, other_r, _other_side in slots[i + 1:]:
             if _segment_distance(a, b, c, d) + 1e-6 < radius + other_r:
                 raise GeometryError(f"{prefix}_w overlaps {other}_w")
 
