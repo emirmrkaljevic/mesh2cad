@@ -2766,7 +2766,13 @@ def _cq_clip_lines(var, prefix, tag):
         f"_n{tag} = cq.Vector({prefix}_x, {prefix}_y, {prefix}_z)",
         f"_nn{tag} = {prefix}_x*{prefix}_x + {prefix}_y*{prefix}_y + {prefix}_z*{prefix}_z",
         f"_o{tag} = _n{tag} * ({prefix}_d / _nn{tag})",
-        f"_t{tag} = cq.Vector(0, -{prefix}_z, {prefix}_y) if abs({prefix}_x) < 0.9 else cq.Vector(-{prefix}_z, 0, {prefix}_x)",
+        # Pick the helper from the smallest component, so a normal along X still
+        # gets a nonzero xDir when its X component is below 0.9 (a normal that
+        # is not a unit vector).
+        f"_t{tag} = (cq.Vector(0, -{prefix}_z, {prefix}_y)"
+        f" if abs({prefix}_x) <= abs({prefix}_y) and abs({prefix}_x) <= abs({prefix}_z)"
+        f" else cq.Vector(-{prefix}_z, 0, {prefix}_x) if abs({prefix}_y) <= abs({prefix}_z)"
+        f" else cq.Vector(-{prefix}_y, {prefix}_x, 0))",
         f"{var} = {var}.cut(cq.Workplane(cq.Plane(origin=_o{tag}, xDir=_t{tag}, normal=_n{tag}))"
         f".rect(400, 400).extrude(200))",
     ]

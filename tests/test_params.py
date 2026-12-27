@@ -3725,3 +3725,28 @@ def test_edit_pad_cutting_into_corner_rounds_is_refused(tmp_path):
     # Flush with a straight side, away from the corners, is allowed.
     rows = check_edit(str(script), {"pad_1_x": 5.0})
     assert {r["name"]: r["new"] for r in rows} == {"pad_1_x": 5.0}
+
+
+def test_clip_plane_renders_for_a_normal_along_x_below_one(tmp_path):
+    """A clip normal along X still renders when its X component is below 0.9."""
+    script = _script(tmp_path, _prusa_stl("endstop-block"), "cadquery")
+    text = script.read_text(encoding="utf-8")
+    assert "clip_1_x" in text
+    # The helper direction comes from the smallest component, not from abs(x) < 0.9.
+    assert "abs(clip_1_x) < 0.9" not in text
+    rows = edit_script(str(script), {"clip_1_x": 0.5, "clip_1_y": 0.0, "clip_1_z": 0.0})
+    assert rows["rendered"] and rows["valid_solid"]
+    rows = edit_script(str(script), {"clip_1_x": -0.1, "clip_1_y": 0.0, "clip_1_z": 0.0})
+    assert rows["rendered"] and rows["valid_solid"]
+    macro = _script(tmp_path, _prusa_stl("endstop-block"), "freecad")
+    assert "abs(nx) < 0.9" not in macro.read_text(encoding="utf-8")
+
+
+def test_edit_zero_clip_normal_is_refused(tmp_path):
+    """A clip plane whose normal is (0, 0, 0) is refused with a plain message."""
+    for kind in ("cadquery", "openscad", "freecad"):
+        script = _script(tmp_path, _prusa_stl("endstop-block"), kind)
+        with pytest.raises(GeometryError, match=r"clip_1 normal is zero"):
+            check_edit(str(script), {"clip_1_x": 0.0, "clip_1_y": 0.0, "clip_1_z": 0.0})
+        rows = check_edit(str(script), {"clip_1_x": 0.0, "clip_1_y": 0.0})
+        assert {r["name"] for r in rows} == {"clip_1_x", "clip_1_y"}

@@ -116,7 +116,12 @@ def _clip(nx, ny, nz, d):
     """Solid on the outward side of the plane nx*x + ny*y + nz*z = d."""
     nn = nx * nx + ny * ny + nz * nz
     origin = App.Vector(nx * d / nn, ny * d / nn, nz * d / nn)
-    raw = App.Vector(0, -nz, ny) if abs(nx) < 0.9 else App.Vector(-nz, 0, nx)
+    if abs(nx) <= abs(ny) and abs(nx) <= abs(nz):
+        raw = App.Vector(0, -nz, ny)
+    elif abs(ny) <= abs(nz):
+        raw = App.Vector(-nz, 0, nx)
+    else:
+        raw = App.Vector(-ny, nx, 0)
     scale = raw.Length
     xdir = App.Vector(raw.x / scale, raw.y / scale, raw.z / scale)
     zscale = math.sqrt(nn)
