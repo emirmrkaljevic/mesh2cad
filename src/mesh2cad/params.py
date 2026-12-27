@@ -623,6 +623,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_hole_boss_overlaps(script, scalars)
         _check_side_hole_boss_overlaps(script, scalars)
         _check_pad_overlaps(script, scalars)
+        _check_pads_on_plate(scalars)
     _check_corner_rounds(script, scalars)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
@@ -2744,6 +2745,23 @@ def _check_pad_overlaps(script: Script, scalars: dict[str, float]) -> None:
             )
             if hit and not inside:
                 raise GeometryError(f"{prefix}_w overlaps {pad[0]}")
+
+
+def _check_pads_on_plate(scalars: dict[str, float]) -> None:
+    """Refuse an edit where a rectangular pad hangs off the top face of its box."""
+    if not all(key in scalars for key in ("base_x", "base_y", "base_cx", "base_cy")):
+        return
+    x0 = float(scalars["base_cx"]) - float(scalars["base_x"]) / 2.0
+    x1 = float(scalars["base_cx"]) + float(scalars["base_x"]) / 2.0
+    y0 = float(scalars["base_cy"]) - float(scalars["base_y"]) / 2.0
+    y1 = float(scalars["base_cy"]) + float(scalars["base_y"]) / 2.0
+    for prefix, px, py, half_w, half_l in _pads(scalars):
+        for size, lo, hi, start, end in (
+            ("w", px - half_w, px + half_w, x0, x1),
+            ("l", py - half_l, py + half_l, y0, y1),
+        ):
+            if lo < start - 1e-6 or hi > end + 1e-6:
+                raise GeometryError(f"{prefix} leaves the top face of the plate")
 
 
 def _require_fit(name: str, radius: float, axis: str, uv, solids, mode: str,
