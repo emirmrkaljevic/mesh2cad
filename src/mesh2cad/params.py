@@ -624,6 +624,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_side_hole_boss_overlaps(script, scalars)
         _check_pad_overlaps(script, scalars)
         _check_pads_on_plate(scalars)
+        _check_pad_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
@@ -2762,6 +2763,51 @@ def _check_pads_on_plate(scalars: dict[str, float]) -> None:
         ):
             if lo < start - 1e-6 or hi > end + 1e-6:
                 raise GeometryError(f"{prefix} leaves the top face of the plate")
+
+
+def _disk_meets_pad(hx: float, hy: float, radius: float,
+                    pad: tuple[str, float, float, float, float]) -> bool:
+    """True when a disk and a pad rectangle share area. Touching edges do not count."""
+    _prefix, px, py, half_w, half_l = pad
+    gap_x = max(abs(hx - px) - half_w, 0.0)
+    gap_y = max(abs(hy - py) - half_l, 0.0)
+    return math.hypot(gap_x, gap_y) + 1e-6 < radius
+
+
+def _check_pad_boss_overlaps(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse an edit where two pads, or a pad and a top boss, cut into each other.
+
+    Pads and top bosses both stand on the top face of a box, so two of them
+    that share area on that face merge into one shape. A boss on the bottom
+    face does not meet a pad. Rectangles and circles that only touch are left
+    alone.
+    """
+    pads = _pads(scalars)
+    if not pads:
+        return
+    for i, (prefix, px, py, half_w, half_l) in enumerate(pads):
+        for other, ox, oy, other_w, other_l in pads[i + 1:]:
+            if abs(px - ox) + 1e-6 < half_w + other_w and abs(py - oy) + 1e-6 < half_l + other_l:
+                raise GeometryError(f"{prefix} overlaps {other}")
+    notes = script.notes()
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"boss_(\d+)_d", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        if f"boss_{idx}_dir" in scalars or f"boss_{idx}_z" in scalars:
+            continue
+        if f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
+            continue
+        if float(scalars.get(f"boss_{idx}_side", 1.0)) < 0.0:
+            continue
+        if "bottom face" in notes.get(f"boss_{idx}_h", ""):
+            continue
+        owner, radius = _boss_footprint_radius(idx, float(value), scalars)
+        for pad in pads:
+            if _disk_meets_pad(float(scalars[f"boss_{idx}_x"]), float(scalars[f"boss_{idx}_y"]),
+                               radius, pad):
+                raise GeometryError(f"{owner} overlaps {pad[0]}")
 
 
 def _require_fit(name: str, radius: float, axis: str, uv, solids, mode: str,
