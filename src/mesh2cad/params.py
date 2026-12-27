@@ -622,6 +622,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_slot_overlaps(scalars, notes)
         _check_hole_boss_overlaps(script, scalars)
         _check_side_hole_boss_overlaps(script, scalars)
+        _check_pad_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
@@ -2632,6 +2633,117 @@ def _check_side_hole_boss_overlaps(script: Script, scalars: dict[str, float]) ->
             if dist + hole_r < boss_r - 1e-6:
                 continue
             raise GeometryError(f"{owner} overlaps {boss_owner}")
+
+
+def _segment_rect_distance(a, b, cx: float, cy: float, half_w: float, half_l: float) -> float:
+    """Shortest distance from segment a-b to an axis-aligned rectangle."""
+    x0, x1, y0, y1 = cx - half_w, cx + half_w, cy - half_l, cy + half_l
+
+    def inside(p):
+        return x0 - 1e-12 <= p[0] <= x1 + 1e-12 and y0 - 1e-12 <= p[1] <= y1 + 1e-12
+
+    if inside(a) or inside(b):
+        return 0.0
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    best = 1e18
+    for i in range(4):
+        best = min(best, _segment_distance(a, b, corners[i], corners[(i + 1) % 4]))
+    return best
+
+
+def _pads(scalars: dict[str, float]) -> list[tuple[str, float, float, float, float]]:
+    """``(prefix, x, y, half width, half length)`` for every rectangular pad."""
+    pads = []
+    for name in scalars:
+        matched = re.fullmatch(r"(pad_\d+)_w", name)
+        if not matched:
+            continue
+        prefix = matched.group(1)
+        if any(f"{prefix}_{key}" not in scalars for key in ("l", "x", "y")):
+            continue
+        pads.append((
+            prefix, float(scalars[f"{prefix}_x"]), float(scalars[f"{prefix}_y"]),
+            float(scalars[f"{prefix}_w"]) / 2.0, float(scalars[f"{prefix}_l"]) / 2.0,
+        ))
+    return pads
+
+
+def _disk_pad_crosses(hx: float, hy: float, radius: float,
+                      pad: tuple[str, float, float, float, float]) -> bool:
+    """True when a disk cuts into a pad edge: it meets the pad but is not inside it."""
+    _prefix, px, py, half_w, half_l = pad
+    dx, dy = abs(hx - px), abs(hy - py)
+    gap_x, gap_y = max(dx - half_w, 0.0), max(dy - half_l, 0.0)
+    if math.hypot(gap_x, gap_y) + 1e-6 >= radius:
+        return False
+    return not (dx + radius < half_w - 1e-6 and dy + radius < half_l - 1e-6)
+
+
+def _check_pad_overlaps(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse an edit where a Z hole, pattern hole, or slot cuts into the side of a pad.
+
+    Pads stand on the top face of a box. A hole whose circle lies inside the
+    pad is a hole through that pad and stays allowed. A hole that crosses a
+    pad edge from outside leaves a notch in the pad, so it is refused, and so
+    is a hole that swallows the pad. A blind hole from the bottom face stops
+    short of the top face, so it does not meet a pad. A slot that lies inside a pad is a slot
+    through that pad and stays allowed; a slot that crosses a pad edge is refused.
+    """
+    pads = _pads(scalars)
+    if not pads:
+        return
+    notes = script.notes()
+    disks = []
+    for name, value in scalars.items():
+        matched = _HOLE_D.fullmatch(name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        if (_hole_axis(idx, scalars, notes) or "Z") != "Z":
+            continue
+        if f"hole_{idx}_x" not in scalars or f"hole_{idx}_y" not in scalars:
+            continue
+        if f"hole_{idx}_depth" in scalars and "bottom face" in notes.get(f"hole_{idx}_depth", ""):
+            continue
+        owner, radius = _hole_mouth_radius(idx, float(value), scalars, notes)
+        disks.append((owner, float(scalars[f"hole_{idx}_x"]), float(scalars[f"hole_{idx}_y"]), radius))
+    for name in scalars:
+        for regex, kind in ((_ROW_N, "row"), (_GRID_NX, "grid"), (_CIRCLE_N, "circle")):
+            matched = regex.fullmatch(name)
+            if not matched or not matched.group(1).startswith("hole_"):
+                continue
+            prefix = matched.group(1)
+            diameter = scalars.get(f"{prefix}_d")
+            if diameter is None:
+                continue
+            for x, y in _pattern_centers(prefix, kind, scalars):
+                disks.append((f"{prefix}_d", x, y, float(diameter) / 2.0))
+    for owner, hx, hy, radius in disks:
+        for pad in pads:
+            if _disk_pad_crosses(hx, hy, radius, pad):
+                raise GeometryError(f"{owner} overlaps {pad[0]}")
+    for name in scalars:
+        matched = _SLOT_LEN.fullmatch(name)
+        if not matched:
+            continue
+        prefix = matched.group(1)
+        width = scalars.get(f"{prefix}_w")
+        ends = _slot_ends(prefix, scalars)
+        if width is None or len(ends) != 2:
+            continue
+        if f"{prefix}_depth" in scalars and "bottom face" in notes.get(f"{prefix}_depth", ""):
+            continue
+        a, b = ends
+        for pad in pads:
+            _p, px, py, half_w, half_l = pad
+            radius = float(width) / 2.0
+            hit = _segment_rect_distance(a, b, px, py, half_w, half_l) + 1e-6 < radius
+            inside = all(
+                abs(ex - px) + radius < half_w - 1e-6 and abs(ey - py) + radius < half_l - 1e-6
+                for ex, ey in (a, b)
+            )
+            if hit and not inside:
+                raise GeometryError(f"{prefix}_w overlaps {pad[0]}")
 
 
 def _require_fit(name: str, radius: float, axis: str, uv, solids, mode: str,
