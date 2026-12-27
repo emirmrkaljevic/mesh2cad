@@ -620,6 +620,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_overlaps(scalars, notes, script.scalars())
         _check_boss_overlaps(script, scalars, solids, mode)
         _check_slot_overlaps(scalars, notes)
+        _check_hole_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
@@ -2464,6 +2465,104 @@ def _check_slot_overlaps(scalars, notes: dict[str, str] | None = None) -> None:
         for other, c, d, other_r, _other_side in slots[i + 1:]:
             if _segment_distance(a, b, c, d) + 1e-6 < radius + other_r:
                 raise GeometryError(f"{prefix}_w overlaps {other}_w")
+
+
+def _check_hole_boss_overlaps(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse an edit where a Z hole cuts into the side of a Z boss.
+
+    A hole whose circle lies inside a boss is a hole through or into that
+    boss, which the scripts support. A hole that crosses the boss wall from
+    outside leaves a notch in the boss, so it is refused. A through hole is
+    checked against bosses on either face. A blind hole is checked against
+    bosses on the face it opens on, and against the boss on the other face
+    when its floor sits inside that boss. A blind hole whose depth note names
+    a boss has to stay inside that boss.
+    """
+    notes = script.notes()
+    bosses: dict[str, tuple[str, float, float, float, int]] = {}
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"boss_(\d+)_d", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        if f"boss_{idx}_dir" in scalars or f"boss_{idx}_z" in scalars:
+            continue
+        if f"boss_{idx}_x" not in scalars or f"boss_{idx}_y" not in scalars:
+            continue
+        owner, radius = _boss_footprint_radius(idx, float(value), scalars)
+        side = -1 if float(scalars.get(f"boss_{idx}_side", 1.0)) < 0.0 else 1
+        bosses[idx] = (owner, float(scalars[f"boss_{idx}_x"]), float(scalars[f"boss_{idx}_y"]), radius, side)
+    if not bosses:
+        return
+
+    holes: list[tuple[str, float, float, float, set[int], str | None, float]] = []
+    for name, value in scalars.items():
+        matched = _HOLE_D.fullmatch(name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        if (_hole_axis(idx, scalars, notes) or "Z") != "Z":
+            continue
+        if f"hole_{idx}_x" not in scalars or f"hole_{idx}_y" not in scalars:
+            continue
+        owner, radius = _hole_mouth_radius(idx, float(value), scalars, notes)
+        sides = {1, -1}
+        host = None
+        if f"hole_{idx}_depth" in scalars:
+            note = notes.get(f"hole_{idx}_depth", "")
+            found = re.search(r"free end of boss_(\d+)", note)
+            if found:
+                host = found.group(1)
+                sides = {bosses[host][4]} if host in bosses else set()
+            else:
+                opens = -1 if ("bottom face" in note or "-Z end" in note) else 1
+                inside = re.search(r"inside boss_(\d+)", note)
+                if inside:
+                    host = inside.group(1)
+                    sides = {1, -1}
+                else:
+                    sides = {opens}
+        host_r = radius
+        if host is not None and "free end of boss_" not in notes.get(f"hole_{idx}_depth", ""):
+            # The hole opens on the plate face, so a counterbore there does not reach the boss.
+            host_r = float(value) / 2.0
+        holes.append((owner, float(scalars[f"hole_{idx}_x"]), float(scalars[f"hole_{idx}_y"]),
+                      radius, sides, host, host_r))
+    for name, value in scalars.items():
+        matched = _MEMBER_HOLE_D.fullmatch(name)
+        if matched:
+            prefix = f"{matched.group(1)}_{matched.group(2)}"
+            if f"{prefix}_x" in scalars and f"{prefix}_y" in scalars:
+                holes.append((name, float(scalars[f"{prefix}_x"]), float(scalars[f"{prefix}_y"]),
+                              float(value) / 2.0, {1, -1}, None, float(value) / 2.0))
+    for name in scalars:
+        for regex, kind in ((_ROW_N, "row"), (_GRID_NX, "grid"), (_CIRCLE_N, "circle")):
+            matched = regex.fullmatch(name)
+            if not matched:
+                continue
+            prefix = matched.group(1)
+            diameter = scalars.get(f"{prefix}_d")
+            if diameter is None:
+                continue
+            for x, y in _pattern_centers(prefix, kind, scalars):
+                holes.append((f"{prefix}_d", x, y, float(diameter) / 2.0, {1, -1}, None, float(diameter) / 2.0))
+
+    for owner, hx, hy, hole_r, sides, host, host_r in holes:
+        if host is not None and host in bosses:
+            boss_owner, bx, by, boss_r, _side = bosses[host]
+            if math.hypot(hx - bx, hy - by) + host_r >= boss_r - 1e-6:
+                raise GeometryError(
+                    f"{owner} leaves boss_{host}: the hole in a boss has to stay inside {boss_owner}"
+                )
+        for bidx, (boss_owner, bx, by, boss_r, boss_side) in bosses.items():
+            if bidx == host or boss_side not in sides:
+                continue
+            dist = math.hypot(hx - bx, hy - by)
+            if dist + 1e-6 >= hole_r + boss_r:
+                continue
+            if dist + hole_r < boss_r - 1e-6:
+                continue
+            raise GeometryError(f"{owner} overlaps {boss_owner}")
 
 
 def _require_fit(name: str, radius: float, axis: str, uv, solids, mode: str,
