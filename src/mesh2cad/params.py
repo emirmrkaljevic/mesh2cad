@@ -621,6 +621,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_boss_overlaps(script, scalars, solids, mode)
         _check_slot_overlaps(scalars, notes)
         _check_hole_boss_overlaps(script, scalars)
+        _check_side_hole_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
@@ -2558,6 +2559,74 @@ def _check_hole_boss_overlaps(script: Script, scalars: dict[str, float]) -> None
             if bidx == host or boss_side not in sides:
                 continue
             dist = math.hypot(hx - bx, hy - by)
+            if dist + 1e-6 >= hole_r + boss_r:
+                continue
+            if dist + hole_r < boss_r - 1e-6:
+                continue
+            raise GeometryError(f"{owner} overlaps {boss_owner}")
+
+
+def _check_side_hole_boss_overlaps(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse an edit where an X or Y hole cuts into the side of a side boss.
+
+    Both lie on a side wall, so they are compared in that wall's plane:
+    (y, z) for the X walls and (x, z) for the Y walls. A hole whose circle
+    lies inside a side boss is a hole through that boss and stays allowed.
+    A hole that crosses the boss circle from outside leaves a notch in the
+    boss, so it is refused. A through hole is checked against side bosses on
+    both walls it passes through. A blind hole is checked only against side
+    bosses on the wall it opens on, read from its depth note.
+    """
+    notes = script.notes()
+    bosses: dict[str, list[tuple[str, float, float, float, int]]] = {"X": [], "Y": []}
+    for name in scalars:
+        matched = re.fullmatch(r"boss_(\d+)_d", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        if f"boss_{idx}_z" not in scalars:
+            continue
+        if f"boss_{idx}_dir" in scalars:
+            code = _side_dir_code(scalars[f"boss_{idx}_dir"])
+        else:
+            # A side boss on a box has no boss_N_dir; its height note names the face.
+            faced = re.search(r"from the ([+-][XY]) face", notes.get(f"boss_{idx}_h", ""))
+            code = {"+X": 1, "-X": -1, "+Y": 2, "-Y": -2}.get(faced.group(1)) if faced else None
+        if code is None:
+            continue
+        axis = "X" if abs(code) == 1 else "Y"
+        along_name = f"boss_{idx}_y" if axis == "X" else f"boss_{idx}_x"
+        if along_name not in scalars:
+            continue
+        owner, radius = _boss_footprint_radius(idx, float(scalars[f"boss_{idx}_d"]), scalars)
+        bosses[axis].append((
+            owner, float(scalars[along_name]), float(scalars[f"boss_{idx}_z"]), radius,
+            1 if code > 0 else -1,
+        ))
+    if not bosses["X"] and not bosses["Y"]:
+        return
+    for name, value in scalars.items():
+        matched = _HOLE_D.fullmatch(name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        axis = _hole_axis(idx, scalars, notes)
+        if axis not in ("X", "Y"):
+            continue
+        uv = _hole_uv(idx, axis, scalars)
+        if uv is None:
+            continue
+        owner, hole_r = _hole_mouth_radius(idx, float(value), scalars, notes)
+        ends = {1, -1}
+        if f"hole_{idx}_depth" in scalars:
+            found = re.search(rf"from the ([+-]){axis} (?:end|face)", notes.get(f"hole_{idx}_depth", ""))
+            if found:
+                ends = {1 if found.group(1) == "+" else -1}
+        hu, hv = float(uv[0]), float(uv[1])
+        for boss_owner, bu, bv, boss_r, boss_end in bosses[axis]:
+            if boss_end not in ends:
+                continue
+            dist = math.hypot(hu - bu, hv - bv)
             if dist + 1e-6 >= hole_r + boss_r:
                 continue
             if dist + hole_r < boss_r - 1e-6:
