@@ -626,6 +626,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_pads_on_plate(scalars)
         _check_pad_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
+    _check_pad_corner_rounds(script, scalars)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
     _check_cbore_depth(script, scalars)
@@ -2808,6 +2809,50 @@ def _check_pad_boss_overlaps(script: Script, scalars: dict[str, float]) -> None:
             if _disk_meets_pad(float(scalars[f"boss_{idx}_x"]), float(scalars[f"boss_{idx}_y"]),
                                radius, pad):
                 raise GeometryError(f"{owner} overlaps {pad[0]}")
+
+
+def _pad_cuts_corner_rounds(poly, pad: tuple[str, float, float, float, float],
+                            radius: float, inset: bool, slack: float = 0.05) -> bool:
+    """True when a pad rectangle reaches into a rounded corner or edge of the top face."""
+    _prefix, px, py, half_w, half_l = pad
+    xs = [float(p[0]) for p in poly]
+    ys = [float(p[1]) for p in poly]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    px0, px1, py0, py1 = px - half_w, px + half_w, py - half_l, py + half_l
+    if inset and (px0 < x0 + radius - slack or px1 > x1 - radius + slack
+                  or py0 < y0 + radius - slack or py1 > y1 - radius + slack):
+        return True
+    for cx, left in ((x0 + radius, True), (x1 - radius, False)):
+        for cy, low in ((y0 + radius, True), (y1 - radius, False)):
+            ix0, ix1 = max(px0, x0 if left else cx), min(px1, cx if left else x1)
+            iy0, iy1 = max(py0, y0 if low else cy), min(py1, cy if low else y1)
+            if ix0 > ix1 or iy0 > iy1:
+                continue
+            far = max(math.hypot(x - cx, y - cy) for x in (ix0, ix1) for y in (iy0, iy1))
+            if far > radius + slack:
+                return True
+    return False
+
+
+def _check_pad_corner_rounds(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse a rectangular pad that cuts into a rounded vertical corner of its plate."""
+    pads = _pads(scalars)
+    corner = _corner_round(scalars)
+    if not pads or corner is None:
+        return
+    solids, mode = _solids(script, scalars)
+    if mode != "single" or len(solids) != 1 or solids[0].axis != "Z":
+        return
+    poly = solids[0].outline
+    if not _is_rectangle(poly):
+        return
+    owner, radius, inset = corner
+    for pad in pads:
+        if _pad_cuts_corner_rounds(poly, pad, radius, inset):
+            what = "a rounded edge of the top face" if inset else "a rounded vertical corner"
+            raise GeometryError(
+                f"{owner}={format_number(radius)} does not fit: {pad[0]} cuts into {what}"
+            )
 
 
 def _require_fit(name: str, radius: float, axis: str, uv, solids, mode: str,
