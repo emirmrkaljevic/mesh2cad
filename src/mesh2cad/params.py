@@ -627,6 +627,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_pad_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
     _check_pad_corner_rounds(script, scalars)
+    _check_clip_normals(scalars)
     # Depth limits come after the fit checks, so a countersink or counterbore
     # that leaves its wall still says it does not fit.
     _check_cbore_depth(script, scalars)
@@ -2832,6 +2833,27 @@ def _pad_cuts_corner_rounds(poly, pad: tuple[str, float, float, float, float],
             if far > radius + slack:
                 return True
     return False
+
+
+def _check_clip_normals(scalars: dict[str, float]) -> None:
+    """Refuse an edit that leaves a clip plane with a zero normal.
+
+    The clip scripts divide by the squared length of the normal, so a normal
+    of (0, 0, 0) does not define a plane. Without this check the render fails
+    with a division by zero from the backend.
+    """
+    for name in scalars:
+        matched = re.fullmatch(r"((?:.*_)?clip_?\d+)_x", name)
+        if not matched:
+            continue
+        prefix = matched.group(1)
+        keys = [f"{prefix}_{c}" for c in "xyz"]
+        if any(key not in scalars for key in keys):
+            continue
+        if all(abs(float(scalars[key])) <= 1e-12 for key in keys):
+            raise GeometryError(
+                f"{prefix} normal is zero, so the clip plane is not defined"
+            )
 
 
 def _check_pad_corner_rounds(script: Script, scalars: dict[str, float]) -> None:
