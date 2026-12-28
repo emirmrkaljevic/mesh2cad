@@ -623,6 +623,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_hole_boss_overlaps(script, scalars)
         _check_side_hole_boss_overlaps(script, scalars)
         _check_pad_overlaps(script, scalars)
+        _check_pad_blind_holes(script, scalars)
         _check_pads_on_plate(scalars)
         _check_pad_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
@@ -2754,6 +2755,42 @@ def _check_pad_overlaps(script: Script, scalars: dict[str, float]) -> None:
             )
             if hit and not inside:
                 raise GeometryError(f"{prefix}_w overlaps {pad[0]}")
+
+
+def _check_pad_blind_holes(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse an edit where a blind hole drilled from a pad top no longer lies in that pad.
+
+    The cutter of such a hole starts at ``top + pad_N_h - hole_N_depth``. Off
+    the pad that start is above the plate, so the hole comes out too shallow
+    or disappears. A hole that crosses the pad edge is already refused as an
+    overlap, so this catches a hole that ended up fully outside its pad.
+    """
+    notes = script.notes()
+    pads = {pad[0]: pad for pad in _pads(scalars)}
+    if not pads:
+        return
+    for name in scalars:
+        matched = re.fullmatch(r"hole_(\d+)_depth", name)
+        if not matched:
+            continue
+        found = re.search(r"blind depth from the top of (pad_\d+)", notes.get(name, ""))
+        if found is None or found.group(1) not in pads:
+            continue
+        idx = matched.group(1)
+        if f"hole_{idx}_x" not in scalars or f"hole_{idx}_y" not in scalars:
+            continue
+        diameter = scalars.get(f"hole_{idx}_d")
+        if diameter is None:
+            continue
+        _owner, radius = _hole_mouth_radius(idx, float(diameter), scalars, notes)
+        prefix, px, py, half_w, half_l = pads[found.group(1)]
+        dx = abs(float(scalars[f"hole_{idx}_x"]) - px) + radius
+        dy = abs(float(scalars[f"hole_{idx}_y"]) - py) + radius
+        if dx > half_w + 1e-6 or dy > half_l + 1e-6:
+            raise GeometryError(
+                f"hole_{idx}_d is a blind hole from the top of {prefix} "
+                f"and must stay inside {prefix}"
+            )
 
 
 def _check_pads_on_plate(scalars: dict[str, float]) -> None:

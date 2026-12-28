@@ -118,3 +118,34 @@ def test_edit_pad_blind_depth_against_plate_plus_pad(tmp_path):
     with pytest.raises(GeometryError, match=r"base_t \+ pad_1_h is 11"):
         edit_script(str(path), {"hole_1_depth": 12.0, "pad_1_h": 1.0},
                     output_script=str(tmp_path / "low.py"))
+
+
+def _pad_blind_scripts(tmp_path):
+    plate = _plate()
+    solid = _blind(_pad(plate), 11.0)
+    res = _convert(solid)
+    out = {
+        "py": to_cadquery(res.mesh, res.regions, res.tol)[0],
+        "scad": to_openscad(res.mesh, res.regions, res.tol)[0],
+        "FCMacro": to_freecad(res.mesh, res.regions, res.tol)[0],
+    }
+    paths = []
+    for ext, text in out.items():
+        path = tmp_path / f"pad_blind.{ext}"
+        path.write_text(text)
+        paths.append(str(path))
+    return paths
+
+
+def test_edit_blind_hole_moved_off_its_pad_is_refused(tmp_path):
+    # The pad spans x 22..38 and y 14..26. A 3 mm blind hole from the pad top
+    # starts above the plate, so off the pad it would cut nothing.
+    for path in _pad_blind_scripts(tmp_path):
+        edit_script(path, {"hole_1_x": 31.0}, output_script=str(tmp_path / "moved_ok" / "x"))
+        for changes in ({"hole_1_x": 46.0}, {"pad_1_x": 46.0}, {"hole_1_y": 34.0},
+                        {"pad_1_y": 4.0}):
+            with pytest.raises(GeometryError, match=r"blind hole from the top of pad_1"):
+                edit_script(path, changes, output_script=str(tmp_path / "off.py"))
+        # Crossing the pad edge keeps the overlap refusal.
+        with pytest.raises(GeometryError, match=r"hole_1_d overlaps pad_1"):
+            edit_script(path, {"hole_1_x": 36.0}, output_script=str(tmp_path / "edge.py"))
