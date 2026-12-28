@@ -60,6 +60,31 @@ def _plate_z(m, regions, tol: float):
     z0, z1 = float(min(levels)), float(max(levels))
     if z1 - z0 <= max(8.0 * tol, 1.0):
         return None
+    # A pad or a boss raises the highest face above the plate top. The plate
+    # top is then the lowest top of a vertical side wall that stands on the
+    # bottom and ends on a horizontal level.
+    eps = max(6.0 * tol, 0.55)
+    tops = []
+    for region in regions:
+        surf = region.surface
+        if not isinstance(surf, Plane):
+            continue
+        got = _unit_plane(surf)
+        if got is None:
+            continue
+        normal, _level = got
+        if abs(float(normal[2])) > math.sin(math.radians(12.0)):
+            continue
+        verts = m.vertices[np.unique(m.faces[region.faces])]
+        if float(verts[:, 2].min()) > z0 + eps:
+            continue
+        top = float(verts[:, 2].max())
+        if top >= z1 - eps or top <= z0 + max(8.0 * tol, 1.0):
+            continue
+        if any(abs(top - lv) <= eps for lv in levels):
+            tops.append(top)
+    if tops:
+        z1 = min(tops)
     return z0, z1
 
 
@@ -140,9 +165,9 @@ def _as_cap(m, region, tol: float, z0: float, z1: float, owners: dict, full_span
         "src": src,
         "planes": planes,
     }
+    cap["zhi"] = zhi
     if not full_span:
         cap["zlo"] = zlo
-        cap["zhi"] = zhi
         cap["from"] = 1 if touches_hi else -1
     return cap
 
@@ -180,9 +205,10 @@ def _merge_caps(caps: list[dict], tol: float) -> list[dict]:
             group["faces"] = np.concatenate([group["faces"], cap["faces"]])
             group["src"] |= cap["src"]
             group["planes"] |= cap["planes"]
+            if "zhi" in cap:
+                group["zhi"] = max(group.get("zhi", cap["zhi"]), cap["zhi"])
             if "zlo" in cap:
                 group["zlo"] = min(group["zlo"], cap["zlo"])
-                group["zhi"] = max(group["zhi"], cap["zhi"])
             break
         else:
             fresh = {
@@ -191,10 +217,11 @@ def _merge_caps(caps: list[dict], tol: float) -> list[dict]:
                 "faces": cap["faces"], "area": cap["area"],
                 "src": set(cap["src"]), "planes": set(cap["planes"]),
             }
+            if "zhi" in cap:
+                fresh["zhi"] = cap["zhi"]
             if "from" in cap:
                 fresh["from"] = cap["from"]
                 fresh["zlo"] = cap["zlo"]
-                fresh["zhi"] = cap["zhi"]
             groups.append(fresh)
     return groups
 
@@ -436,7 +463,9 @@ def _blind_span(a: dict, b: dict, z0: float, z1: float, tol: float):
         inner = min(float(a["zlo"]), float(b["zlo"]))
         if inner <= z0 + face:
             return None
-        return inner, z1, opening
+        # The ends stop on the face the slot opens on. That is the plate top,
+        # or the top of a pad when the slot is drilled from a pad.
+        return inner, max(float(a["zhi"]), float(b["zhi"])), opening
     if abs(float(a["zhi"]) - float(b["zhi"])) > slack:
         return None
     inner = max(float(a["zhi"]), float(b["zhi"]))
@@ -526,9 +555,17 @@ def _blind_pairs(m, caps, regions, z0, z1, tol):
             )
             if floor is None:
                 continue
-            depth = (z1 - float(floor["z"])) if opening > 0 else (float(floor["z"]) - z0)
-            if not gap < depth < thick - gap:
+            if opening > 0:
+                depth = z_hi - float(floor["z"])
+                span_h = z_hi - z0
+            else:
+                depth = float(floor["z"]) - z0
+                span_h = thick
+            if not gap < depth < span_h - gap:
                 continue
+            if opening > 0 and z_hi > z1 + max(6.0 * tol, 0.55):
+                # Opens on a face above the plate top, a pad. Resolved later.
+                got["_open_z"] = float(z_hi)
             got["depth"] = float(depth)
             got["from"] = opening
             got["_floor"] = floor["regions"]
@@ -584,6 +621,13 @@ def find_obround_slots(m, regions, tol: float):
         if "depth" in pair:
             item["depth"] = pair["depth"]
             item["from"] = pair["from"]
+        if "_open_z" in pair:
+            item["_open_z"] = pair["_open_z"]
+        elif "depth" not in pair:
+            top = max(float(cap["zhi"]) for cap in pair["_caps"])
+            if top > z1 + max(6.0 * tol, 0.55):
+                # Through slot that leaves through the top of a pad.
+                item["_open_z"] = top
         slots.append(item)
     slots.sort(key=lambda s: (s["y"], s["x"], s["angle"], s["w"]))
     return slots, exempt, cyl_ids
@@ -600,7 +644,11 @@ def _slot_cut_span(name: str, slot: dict | None):
         height = f"{name}_depth + 1"
         if slot.get("from", 1) < 0:
             return "base_z0 - 1", height
+        if slot.get("from_pad"):
+            return f"top + pad_{slot['from_pad']}_h - {name}_depth", height
         return f"top - {name}_depth", height
+    if slot and slot.get("through_pad"):
+        return "base_z0 - 1", f"base_t + pad_{slot['through_pad']}_h + 2"
     return "base_z0 - 1", "base_t + 2"
 
 

@@ -1,0 +1,115 @@
+"""Obround slots on a plate that also has a rectangular pad.
+
+A pad raises the highest face above the plate top. Slots beside the pad
+stay `slot_N_*` parameters of the plate. A through slot that runs from the
+bottom of the plate out through a pad top gets a cutter
+`base_t + pad_N_h + 2` long. A blind slot drilled down from a pad top gets
+`slot_N_depth`, measured from that pad top, and its cutter starts at
+`top + pad_N_h - slot_N_depth`.
+"""
+import re
+
+import pytest
+
+pytest.importorskip("cadquery")
+import cadquery as cq  # noqa: E402
+
+from mesh2cad.cadquery_code import to_cadquery  # noqa: E402
+from mesh2cad.convert import convert_mesh  # noqa: E402
+from mesh2cad.freecad_code import to_freecad  # noqa: E402
+from mesh2cad.openscad_code import to_openscad  # noqa: E402
+from mesh2cad.parametric import Unsupported  # noqa: E402
+from parts import to_mesh  # noqa: E402
+
+
+def _params(code):
+    return {k: float(v) for k, v in re.findall(r"^(\w+)\s*=\s*([-\d.]+)", code, re.M)}
+
+
+def _plate():
+    return cq.Workplane("XY").box(60, 40, 10, centered=(False, False, False))
+
+
+def _pad(solid, x=15.0, y=20.0, w=24.0, l=16.0, h=4.0):
+    return solid.union(cq.Workplane("XY", origin=(x, y, 10)).rect(w, l).extrude(h))
+
+
+def _slot(solid, x, y, z, height, angle=0):
+    return solid.cut(cq.Workplane("XY", origin=(x, y, z)).slot2D(12, 4, angle).extrude(height))
+
+
+def _scripts(solid):
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    scad = to_openscad(res.mesh, res.regions, res.tol)[0]
+    macro = to_freecad(res.mesh, res.regions, res.tol)[0]
+    return code, scad, macro, q
+
+
+def _assert_pad_and_slot(code, q):
+    p = _params(code)
+    assert "pad_1_w" in p
+    assert p["slot_1_len"] == pytest.approx(8.0, abs=0.01)
+    assert p["slot_1_w"] == pytest.approx(4.0, abs=0.01)
+    assert "outline" not in code
+    if q is not None:
+        assert q["max_deviation"] < 0.05
+
+
+def test_through_slot_beside_a_pad_keeps_slot_and_pad():
+    code, _, _, q = _scripts(_slot(_pad(_plate()), 45.0, 20.0, -1, 20))
+    _assert_pad_and_slot(code, q)
+    assert "extrude(base_t + 2)" in code
+
+
+def test_through_slot_beside_a_pad_flush_with_an_edge():
+    solid = _pad(_plate(), x=8.0, y=20.0, w=16.0, l=40.0)
+    code, _, _, q = _scripts(_slot(solid, 45.0, 20.0, -1, 20))
+    _assert_pad_and_slot(code, q)
+
+
+def test_blind_slots_beside_a_pad_keep_slot_and_pad():
+    code, _, _, q = _scripts(_slot(_pad(_plate()), 45.0, 20.0, 6, 6))
+    _assert_pad_and_slot(code, q)
+    assert _params(code)["slot_1_depth"] == pytest.approx(4.0, abs=0.01)
+    assert "blind depth from the top face" in code
+
+    code, _, _, q = _scripts(_slot(_pad(_plate()), 45.0, 20.0, -1, 7))
+    _assert_pad_and_slot(code, q)
+    assert _params(code)["slot_1_depth"] == pytest.approx(6.0, abs=0.01)
+    assert "blind depth from the bottom face" in code
+
+
+def test_through_slot_in_a_pad():
+    solid = _slot(_pad(_plate(), x=30.0), 30.0, 20.0, -1, 20)
+    code, scad, macro, q = _scripts(solid)
+    _assert_pad_and_slot(code, q)
+    assert "slot_1_depth" not in _params(code)
+    for text in (code, scad, macro):
+        assert "base_t + pad_1_h + 2" in text
+
+
+def test_through_slot_across_a_pad():
+    solid = _slot(_pad(_plate(), x=30.0), 30.0, 20.0, -1, 20, angle=90)
+    code, _, _, q = _scripts(solid)
+    _assert_pad_and_slot(code, q)
+    assert _params(code)["slot_1_angle"] == pytest.approx(90.0, abs=0.01)
+    assert "base_t + pad_1_h + 2" in code
+
+
+@pytest.mark.parametrize("floor,depth", [(11.0, 3.0), (6.0, 8.0)])
+def test_blind_slot_from_a_pad_top(floor, depth):
+    solid = _slot(_pad(_plate(), x=30.0), 30.0, 20.0, floor, 16 - floor)
+    code, scad, macro, q = _scripts(solid)
+    _assert_pad_and_slot(code, q)
+    assert _params(code)["slot_1_depth"] == pytest.approx(depth, abs=0.01)
+    assert "blind depth from the top of pad_1" in code
+    for text in (code, scad, macro):
+        assert "top + pad_1_h - slot_1_depth" in text
+
+
+def test_through_slot_crossing_a_pad_edge_is_still_refused():
+    solid = _slot(_pad(_plate(), x=30.0), 39.0, 20.0, -1, 20)
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    with pytest.raises(Unsupported):
+        to_cadquery(res.mesh, res.regions, res.tol)

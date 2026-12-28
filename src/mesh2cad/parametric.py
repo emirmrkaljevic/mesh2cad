@@ -1076,6 +1076,45 @@ def _pad_top_under(feats: dict, hole_xy, radius: float, z: float, ztop: float, e
     return None
 
 
+def _slot_inside_pad(slot: dict, pad: dict, eps: float) -> bool:
+    """True when the whole stadium of ``slot`` lies inside the rectangle of ``pad``."""
+    ang = math.radians(float(slot["angle"]))
+    half = float(slot["len"]) / 2.0
+    radius = float(slot["w"]) / 2.0
+    for sign in (-1.0, 1.0):
+        ex = float(slot["x"]) + sign * half * math.cos(ang)
+        ey = float(slot["y"]) + sign * half * math.sin(ang)
+        if abs(ex - float(pad["cx"])) + radius > float(pad["w"]) / 2.0 + eps:
+            return False
+        if abs(ey - float(pad["cy"])) + radius > float(pad["l"]) / 2.0 + eps:
+            return False
+    return True
+
+
+def _assign_pad_slots(feats: dict, slots: list, ztop: float, eps: float) -> None:
+    """Match slots that open on the top of a pad with that pad.
+
+    A through slot that leaves through a pad top gets ``through_pad`` and a
+    longer cutter. A blind slot drilled from a pad top gets ``from_pad``, and
+    its depth is measured from that pad top.
+    """
+    pads = feats.get("pads") or []
+    for slot in slots:
+        open_z = slot.pop("_open_z", None)
+        if open_z is None:
+            continue
+        for index, pad in enumerate(pads, 1):
+            if abs(float(open_z) - (ztop + float(pad["h"]))) > eps:
+                continue
+            if not _slot_inside_pad(slot, pad, eps):
+                continue
+            if "depth" in slot:
+                slot["from_pad"] = index
+            else:
+                slot["through_pad"] = index
+            break
+
+
 def _assign_boss_holes(feats: dict, zmin: float, ztop: float, eps: float) -> None:
     """Mark a Z through-hole that leaves through the top of one boss.
 
@@ -1369,6 +1408,7 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
     if fillet_regs:
         feats["fillet_r"] = _base_fillet_radius(m, fillet_regs, lo, hi, zmin, ztop, tol)
     if slots:
+        _assign_pad_slots(feats, slots, ztop, eps)
         feats["slots"] = slots
     return feats
 
@@ -1434,6 +1474,8 @@ def _feature_volume(feats: dict) -> float:
     for slot in feats.get("slots") or ():
         radius = float(slot["w"]) / 2.0
         height = float(slot["depth"]) if "depth" in slot else float(b["t"])
+        if slot.get("through_pad"):
+            height += float(feats["pads"][int(slot["through_pad"]) - 1]["h"])
         v -= (float(slot["len"]) * float(slot["w"]) + math.pi * radius * radius) * height
     return v
 
@@ -2231,6 +2273,8 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
                   "direction of the slot axis, degrees"))
         if "depth" in slot:
             face = "top face" if slot.get("from", 1) > 0 else "bottom face"
+            if slot.get("from_pad"):
+                face = f"top of pad_{slot['from_pad']}"
             p(f"{n}_depth", slot["depth"], f"blind depth from the {face}")
     return P
 
