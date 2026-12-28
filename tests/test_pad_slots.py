@@ -180,3 +180,50 @@ def test_edit_blind_slot_beside_a_pad_still_stops_at_the_plate_thickness(tmp_pat
     path.write_text(to_cadquery(res.mesh, res.regions, res.tol)[0])
     with pytest.raises(GeometryError, match=r"breaks through the plate \(base_t is 10.0 mm\)"):
         edit_script(str(path), {"slot_1_depth": 10.0}, output_script=str(tmp_path / "deep.py"))
+
+
+def _beside_scripts(tmp_path, z, height, name):
+    solid = _slot(_pad(_plate()), 45.0, 20.0, z, height)
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    paths = []
+    for ext, text in (("py", to_cadquery(res.mesh, res.regions, res.tol)[0]),
+                      ("scad", to_openscad(res.mesh, res.regions, res.tol)[0]),
+                      ("FCMacro", to_freecad(res.mesh, res.regions, res.tol)[0])):
+        path = tmp_path / f"{name}.{ext}"
+        path.write_text(text)
+        paths.append(str(path))
+    return paths
+
+
+def test_edit_through_slot_moved_into_a_pad_is_refused(tmp_path):
+    # The pad spans x 3..27. The through slot beside it has a cutter
+    # base_t + 2 long, which stops 1 mm above the plate and inside the pad.
+    for path in _beside_scripts(tmp_path, -1, 20, "beside_through"):
+        edit_script(path, {"slot_1_x": 48.0}, output_script=str(tmp_path / "moved_ok" / "x"))
+        for changes in ({"slot_1_x": 15.0}, {"pad_1_x": 45.0}):
+            with pytest.raises(GeometryError, match=r"slot_1_w ends up inside pad_1"):
+                edit_script(path, changes, output_script=str(tmp_path / "into.py"))
+
+
+def test_edit_blind_slot_from_the_top_moved_into_a_pad_is_refused(tmp_path):
+    for path in _beside_scripts(tmp_path, 6, 6, "beside_blind"):
+        with pytest.raises(GeometryError, match=r"slot_1_w ends up inside pad_1"):
+            edit_script(path, {"slot_1_x": 15.0}, output_script=str(tmp_path / "into.py"))
+
+
+def test_edit_blind_slot_from_the_bottom_may_move_under_a_pad(tmp_path):
+    for path in _beside_scripts(tmp_path, -1, 7, "beside_bottom"):
+        edit_script(path, {"slot_1_x": 15.0}, output_script=str(tmp_path / "under" / "x"))
+
+
+def test_edit_through_slot_in_its_pad_stays_allowed(tmp_path):
+    solid = _slot(_pad(_plate(), x=30.0), 30.0, 20.0, -1, 20)
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    for ext, text in (("py", to_cadquery(res.mesh, res.regions, res.tol)[0]),
+                      ("scad", to_openscad(res.mesh, res.regions, res.tol)[0]),
+                      ("FCMacro", to_freecad(res.mesh, res.regions, res.tol)[0])):
+        path = tmp_path / f"in_pad.{ext}"
+        path.write_text(text)
+        edit_script(str(path), {"slot_1_x": 31.0}, output_script=str(tmp_path / f"in_ok.{ext}"))
+        # Moved off its pad, the longer cutter still cuts a through slot.
+        edit_script(str(path), {"slot_1_x": 52.0}, output_script=str(tmp_path / f"off_ok.{ext}"))

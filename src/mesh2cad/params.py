@@ -625,6 +625,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_pad_overlaps(script, scalars)
         _check_pad_blind_holes(script, scalars)
         _check_pad_blind_slots(script, scalars)
+        _check_slots_moved_into_pads(script, scalars)
         _check_pads_on_plate(scalars)
         _check_pad_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
@@ -2838,6 +2839,66 @@ def _check_pad_blind_slots(script: Script, scalars: dict[str, float]) -> None:
                 f"{prefix}_w is a blind slot from the top of {owner} "
                 f"and must stay inside {owner}"
             )
+
+
+def _slot_through_pads(text: str, prefix: str) -> set[str]:
+    """Pads whose height is in the through cutter of one slot.
+
+    A through slot cut through a pad has a cutter base_t + pad_N_h + 2 long.
+    A through slot of the plate has base_t + 2.
+    """
+    lines = text.splitlines()
+    pads: set[str] = set()
+    for i, line in enumerate(lines):
+        if not re.search(rf"\b{prefix}_x\b", line):
+            continue
+        window = " ".join(lines[i:i + 4])
+        if f"d={prefix}_w" not in window and "slot2D" not in window and "_slot(" not in window:
+            continue
+        pads |= set(re.findall(r"base_t \+ (pad_\d+)_h \+ 2", window))
+    return pads
+
+
+def _check_slots_moved_into_pads(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse an edit where a slot of the plate ends up inside a rectangular pad.
+
+    A through slot of the plate has a cutter base_t + 2 long, and a blind slot
+    from the top face ends 1 mm above that face. Inside a pad neither cutter
+    reaches the pad top, so the slot stops inside the pad or cuts it from
+    below. A slot that crosses the pad edge is already refused as an overlap.
+    A blind slot from the bottom face does not meet a pad.
+    """
+    pads = _pads(scalars)
+    if not pads:
+        return
+    notes = script.notes()
+    for name in scalars:
+        matched = _SLOT_LEN.fullmatch(name)
+        if not matched:
+            continue
+        prefix = matched.group(1)
+        width = scalars.get(f"{prefix}_w")
+        ends = _slot_ends(prefix, scalars)
+        if width is None or len(ends) != 2:
+            continue
+        depth_note = notes.get(f"{prefix}_depth", "")
+        if f"{prefix}_depth" in scalars and (
+            "bottom face" in depth_note or "top of pad_" in depth_note
+        ):
+            continue
+        radius = float(width) / 2.0
+        through = _slot_through_pads(script.text, prefix) if f"{prefix}_depth" not in scalars else set()
+        for owner, px, py, half_w, half_l in pads:
+            if owner in through:
+                continue
+            if all(
+                abs(ex - px) + radius <= half_w + 1e-6 and abs(ey - py) + radius <= half_l + 1e-6
+                for ex, ey in ends
+            ):
+                raise GeometryError(
+                    f"{prefix}_w ends up inside {owner}, and its cutter does not "
+                    f"reach the top of {owner}"
+                )
 
 
 def _check_pads_on_plate(scalars: dict[str, float]) -> None:
