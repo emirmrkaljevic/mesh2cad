@@ -1063,6 +1063,19 @@ def _boss_wall_radius(boss: dict) -> float:
     return radius
 
 
+def _pad_top_under(feats: dict, hole_xy, radius: float, z: float, ztop: float, eps: float):
+    """1-based index of the pad whose top is at ``z`` and which holds the hole circle."""
+    hx, hy = float(hole_xy[0]), float(hole_xy[1])
+    for index, pad in enumerate(feats.get("pads") or [], 1):
+        if abs(z - (ztop + float(pad["h"]))) > eps:
+            continue
+        dx = abs(hx - float(pad["cx"])) + radius
+        dy = abs(hy - float(pad["cy"])) + radius
+        if dx <= float(pad["w"]) / 2.0 + eps and dy <= float(pad["l"]) / 2.0 + eps:
+            return index
+    return None
+
+
 def _assign_boss_holes(feats: dict, zmin: float, ztop: float, eps: float) -> None:
     """Mark a Z through-hole that leaves through the top of one boss.
 
@@ -1095,6 +1108,11 @@ def _assign_boss_holes(feats: dict, zmin: float, ztop: float, eps: float) -> Non
             continue
         if inside or overlap:
             raise Unsupported("a hole meets a boss but does not pass through it")
+        pad_index = _pad_top_under(feats, hole_xy=(hole["x"], hole["y"]), radius=ra,
+                                  z=zb, ztop=ztop, eps=eps)
+        if pad_index is not None:
+            hole["through_pad"] = pad_index
+            continue
         raise Unsupported("hole does not start at the top face")
 
 
@@ -1148,6 +1166,27 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
                 return True
         return False
 
+    def stack_cap(r):
+        """A cap of a hole or boss stays inside its stack.
+
+        The top of a rectangular pad with a hole through it has most of its
+        vertices on the hole circle, so ``on_stack`` claims it. Its corners
+        lie well outside that circle, which a cap never does.
+        """
+        if not on_stack(r):
+            return False
+        v = _verts(m, r)
+        margin = max(4 * tol, 0.1)
+        for st in stacks:
+            rmax = max(max(g.ra, g.rb) for g in st.segs)
+            d = v - st.point
+            d[:, st.axis] = 0.0
+            dist = np.linalg.norm(d, axis=1)
+            if (np.percentile(dist, 95) <= rmax + max(3 * tol, 0.05)
+                    and float(dist.max()) > rmax + margin):
+                return False
+        return True
+
     up = []
     for r in planes:
         # A blind-slot floor is a horizontal face inside the plate. The walls
@@ -1180,7 +1219,7 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
              "pads": [], "holes": [], "bosses": []}
     eps = max(3 * tol, 0.05)
     for r, z in up:
-        if r is base_r or on_stack(r):
+        if r is base_r or stack_cap(r):
             continue
         # a pad that crosses the top splits that face into coplanar pieces.
         # They share z with the base top; a pocket sits below it.
@@ -1286,7 +1325,15 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
                     h["_exit_z"] = float(c.zb)
                     h["_exit_r"] = float(c.ra)
                 else:
-                    raise Unsupported("hole does not start at the top face")
+                    pad_index = _pad_top_under(feats, hole_xy=(st.x, st.y), radius=float(c.ra),
+                                               z=float(top_of_hole), ztop=ztop, eps=eps)
+                    if len(g) == 1 and pad_index is not None and c.za > zmin + eps:
+                        # Blind from the top of a pad. The depth is measured from that pad top.
+                        h["depth"] = ztop + float(feats["pads"][pad_index - 1]["h"]) - c.za
+                        h["from"] = 1
+                        h["from_pad"] = pad_index
+                    else:
+                        raise Unsupported("hole does not start at the top face")
             elif c.za > zmin + eps:
                 h["depth"] = ztop - c.za
                 h["from"] = 1
@@ -1368,6 +1415,8 @@ def _feature_volume(feats: dict) -> float:
         depth = float(hole.get("depth", {"X": b["x"], "Y": b["y"], "Z": b["t"]}[ax]))
         if hole.get("through_boss"):
             depth += float(feats["bosses"][int(hole["through_boss"]) - 1]["h"])
+        if hole.get("through_pad"):
+            depth += float(feats["pads"][int(hole["through_pad"]) - 1]["h"])
         v -= cyl(radius, depth)
         if "csk_d" in hole:
             big = float(hole["csk_d"]) / 2.0
@@ -2135,7 +2184,10 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
             p(f"{n}_x", d["x"])
             p(f"{n}_y", d["y"])
             if "depth" in d:
-                p(f"{n}_depth", d["depth"], "blind depth from top face")
+                if d.get("from_pad"):
+                    p(f"{n}_depth", d["depth"], f"blind depth from the top of pad_{d['from_pad']}")
+                else:
+                    p(f"{n}_depth", d["depth"], "blind depth from top face")
             if "floor_r" in d:
                 p(f"{n}_floor_r", d["floor_r"], "fillet where the floor meets the wall")
             if "rim_r" in d:

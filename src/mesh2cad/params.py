@@ -1054,6 +1054,12 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
         elif "cylindrical depth from the" in note and length is not None:
             limit = float(length)
             limit_note = f"extrude_len is {format_number(limit)} mm"
+        elif (pad_note := re.search(r"blind depth from the top of (pad_\d+)", note)) and "base_t" in scalars \
+                and pad_note.group(1) + "_h" in scalars:
+            # Measured from the pad top, so the hole may be deeper than the plate.
+            pad_h = pad_note.group(1) + "_h"
+            limit = float(scalars["base_t"]) + float(scalars[pad_h])
+            limit_note = f"base_t + {pad_h} is {format_number(limit)} mm"
         elif "base_t" in scalars:
             axis = _hole_axis(idx, scalars, notes) or "Z"
             span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]

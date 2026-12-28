@@ -453,14 +453,19 @@ def _cuts(feats: dict) -> list[str]:
                 cuts.append(_side_cylinder(n, d, f"{n}_cbore_d", c0, clen))
             continue
         if "depth" in d:
+            start = f"top - {n}_depth"
+            if d.get("from_pad"):
+                start = f"top + pad_{d['from_pad']}_h - {n}_depth"
             cuts.append(
-                f"translate([{n}_x, {n}_y, top - {n}_depth])\n"
+                f"translate([{n}_x, {n}_y, {start}])\n"
                 f"  cylinder(h={n}_depth + 1, d={n}_d);"
             )
         else:
             span = "base_t + 2"
             if d.get("through_boss"):
                 span = f"base_t + boss_{d['through_boss']}_h + 2"
+            elif d.get("through_pad"):
+                span = f"base_t + pad_{d['through_pad']}_h + 2"
             cuts.append(
                 f"translate([{n}_x, {n}_y, base_z0 - 1])\n"
                 f"  cylinder(h={span}, d={n}_d);"

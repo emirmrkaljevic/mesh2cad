@@ -496,12 +496,17 @@ def render(feats: dict, tol: float = 0.01, source: str | None = None) -> str:
                             f"cq.Vector({cadquery_axis_dir(d['axis'])}))))")
             continue
         if "depth" in d:
-            body.append(f"result = result.cut(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, top - {n}_depth))"
+            start = f"top - {n}_depth"
+            if d.get("from_pad"):
+                start = f"top + pad_{d['from_pad']}_h - {n}_depth"
+            body.append(f"result = result.cut(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, {start}))"
                         f".circle({n}_d / 2).extrude({n}_depth + 1))")
         else:
             span = "base_t + 2"
             if d.get("through_boss"):
                 span = f"base_t + boss_{d['through_boss']}_h + 2"
+            elif d.get("through_pad"):
+                span = f"base_t + pad_{d['through_pad']}_h + 2"
             body.append(f"result = result.cut(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, base_z0 - 1))"
                         f".circle({n}_d / 2).extrude({span}))")
         if "csk_d" in d:
