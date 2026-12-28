@@ -624,6 +624,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_side_hole_boss_overlaps(script, scalars)
         _check_pad_overlaps(script, scalars)
         _check_pad_blind_holes(script, scalars)
+        _check_pad_blind_slots(script, scalars)
         _check_pads_on_plate(scalars)
         _check_pad_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
@@ -2790,6 +2791,42 @@ def _check_pad_blind_holes(script: Script, scalars: dict[str, float]) -> None:
             raise GeometryError(
                 f"hole_{idx}_d is a blind hole from the top of {prefix} "
                 f"and must stay inside {prefix}"
+            )
+
+
+def _check_pad_blind_slots(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse an edit where a blind slot drilled from a pad top no longer lies in that pad.
+
+    The cutter of such a slot starts at top + pad_N_h - slot_N_depth. Off
+    the pad that start is above the plate, so the slot comes out too shallow
+    or disappears. A slot that crosses the pad edge is already refused as an
+    overlap, so this catches a slot that ended up fully outside its pad.
+    """
+    notes = script.notes()
+    pads = {pad[0]: pad for pad in _pads(scalars)}
+    if not pads:
+        return
+    for name in scalars:
+        matched = re.fullmatch(r"(slot_\d+)_depth", name)
+        if not matched:
+            continue
+        found = re.search(r"blind depth from the top of (pad_\d+)", notes.get(name, ""))
+        if found is None or found.group(1) not in pads:
+            continue
+        prefix = matched.group(1)
+        width = scalars.get(f"{prefix}_w")
+        ends = _slot_ends(prefix, scalars)
+        if width is None or len(ends) != 2:
+            continue
+        owner, px, py, half_w, half_l = pads[found.group(1)]
+        radius = float(width) / 2.0
+        if any(
+            abs(ex - px) + radius > half_w + 1e-6 or abs(ey - py) + radius > half_l + 1e-6
+            for ex, ey in ends
+        ):
+            raise GeometryError(
+                f"{prefix}_w is a blind slot from the top of {owner} "
+                f"and must stay inside {owner}"
             )
 
 

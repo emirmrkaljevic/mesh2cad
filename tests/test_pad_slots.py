@@ -18,6 +18,7 @@ from mesh2cad.cadquery_code import to_cadquery  # noqa: E402
 from mesh2cad.convert import convert_mesh  # noqa: E402
 from mesh2cad.freecad_code import to_freecad  # noqa: E402
 from mesh2cad.openscad_code import to_openscad  # noqa: E402
+from mesh2cad.params import GeometryError, edit_script  # noqa: E402
 from mesh2cad.parametric import Unsupported  # noqa: E402
 from parts import to_mesh  # noqa: E402
 
@@ -113,3 +114,40 @@ def test_through_slot_crossing_a_pad_edge_is_still_refused():
     res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
     with pytest.raises(Unsupported):
         to_cadquery(res.mesh, res.regions, res.tol)
+
+
+def _pad_blind_slot_scripts(tmp_path):
+    solid = _slot(_pad(_plate(), x=30.0), 30.0, 20.0, 11.0, 5.0)
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    out = {
+        "py": to_cadquery(res.mesh, res.regions, res.tol)[0],
+        "scad": to_openscad(res.mesh, res.regions, res.tol)[0],
+        "FCMacro": to_freecad(res.mesh, res.regions, res.tol)[0],
+    }
+    paths = []
+    for ext, text in out.items():
+        path = tmp_path / f"pad_blind_slot.{ext}"
+        path.write_text(text)
+        paths.append(str(path))
+    return paths
+
+
+def test_edit_blind_slot_moved_off_its_pad_is_refused(tmp_path):
+    # The pad spans x 18..42 and y 12..28. A blind slot from the pad top
+    # starts above the plate, so off the pad it would cut nothing.
+    for path in _pad_blind_slot_scripts(tmp_path):
+        edit_script(path, {"slot_1_x": 32.0}, output_script=str(tmp_path / "moved_ok" / "x"))
+        for changes in ({"slot_1_x": 52.0}, {"slot_1_y": 36.0}, {"pad_1_y": 6.0}):
+            with pytest.raises(GeometryError, match=r"blind slot from the top of pad_1"):
+                edit_script(path, changes, output_script=str(tmp_path / "off.py"))
+        # Crossing the pad edge keeps the overlap refusal.
+        with pytest.raises(GeometryError, match=r"slot_1_w overlaps pad_1"):
+            edit_script(path, {"slot_1_x": 38.0}, output_script=str(tmp_path / "edge.py"))
+
+
+def test_edit_blind_slot_beside_a_pad_can_move_on_the_plate(tmp_path):
+    solid = _slot(_pad(_plate()), 45.0, 20.0, 6, 6)
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    path = tmp_path / "beside.py"
+    path.write_text(to_cadquery(res.mesh, res.regions, res.tol)[0])
+    edit_script(str(path), {"slot_1_x": 48.0}, output_script=str(tmp_path / "moved.py"))
