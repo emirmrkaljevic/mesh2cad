@@ -151,3 +151,32 @@ def test_edit_blind_slot_beside_a_pad_can_move_on_the_plate(tmp_path):
     path = tmp_path / "beside.py"
     path.write_text(to_cadquery(res.mesh, res.regions, res.tol)[0])
     edit_script(str(path), {"slot_1_x": 48.0}, output_script=str(tmp_path / "moved.py"))
+
+
+@pytest.mark.parametrize("floor,depth", [(11.0, 3.0), (6.0, 8.0)])
+def test_edit_blind_slot_from_a_pad_top_may_pass_the_plate_thickness(tmp_path, floor, depth):
+    # The plate is 10 mm thick and the pad is 4 mm high, so a blind slot from
+    # the pad top may be up to but not including 14 mm deep.
+    solid = _slot(_pad(_plate(), x=30.0), 30.0, 20.0, floor, 16 - floor)
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    for ext, text in (("py", to_cadquery(res.mesh, res.regions, res.tol)[0]),
+                      ("scad", to_openscad(res.mesh, res.regions, res.tol)[0]),
+                      ("FCMacro", to_freecad(res.mesh, res.regions, res.tol)[0])):
+        path = tmp_path / f"deep.{ext}"
+        path.write_text(text)
+        assert _params(text)["slot_1_depth"] == pytest.approx(depth, abs=0.01)
+        edit_script(str(path), {"slot_1_depth": 13.5}, output_script=str(tmp_path / f"ok.{ext}"))
+        edit_script(str(path), {"base_t": 2.0, "slot_1_depth": 5.0},
+                    output_script=str(tmp_path / f"thin.{ext}"))
+        for changes in ({"slot_1_depth": 14.0}, {"slot_1_depth": 15.0}, {"pad_1_h": 1.0, "slot_1_depth": 11.0}):
+            with pytest.raises(GeometryError, match=r"breaks through the plate \(base_t \+ pad_1_h is"):
+                edit_script(str(path), changes, output_script=str(tmp_path / f"through.{ext}"))
+
+
+def test_edit_blind_slot_beside_a_pad_still_stops_at_the_plate_thickness(tmp_path):
+    solid = _slot(_pad(_plate()), 45.0, 20.0, 6, 6)
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    path = tmp_path / "beside_depth.py"
+    path.write_text(to_cadquery(res.mesh, res.regions, res.tol)[0])
+    with pytest.raises(GeometryError, match=r"breaks through the plate \(base_t is 10.0 mm\)"):
+        edit_script(str(path), {"slot_1_depth": 10.0}, output_script=str(tmp_path / "deep.py"))

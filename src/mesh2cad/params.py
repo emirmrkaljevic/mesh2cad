@@ -616,7 +616,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_outline_bosses(scalars, solids, mode)
         _check_combined_bosses(script, scalars, solids, mode)
         _check_patterns(scalars, solids, mode)
-        _check_slots(scalars, solids, mode)
+        _check_slots(scalars, solids, mode, notes)
         _check_overlaps(scalars, notes, script.scalars())
         _check_boss_overlaps(script, scalars, solids, mode)
         _check_slot_overlaps(scalars, notes)
@@ -2337,7 +2337,7 @@ def _slot_ends(prefix: str, scalars: dict[str, float]):
     return [(x0 - dx, y0 - dy), (x0 + dx, y0 + dy)]
 
 
-def _check_slots(scalars, solids, mode: str) -> None:
+def _check_slots(scalars, solids, mode: str, notes: dict[str, str] | None = None) -> None:
     """Both round ends have to sit in the wall, same as a hole of that width.
 
     A blind depth has to stay positive, which ``_check_scalar`` already
@@ -2363,12 +2363,22 @@ def _check_slots(scalars, solids, mode: str) -> None:
         if hi - lo > 1e-9:
             thick = hi - lo
             thick_key = "the part span along Z"
+    notes = notes or {}
     if thick is not None:
         for name, value in scalars.items():
-            if re.fullmatch(r"slot_\d+_depth", name) and float(value) >= thick - 1e-9:
+            if not re.fullmatch(r"slot_\d+_depth", name):
+                continue
+            limit, limit_key = thick, thick_key
+            pad_note = re.search(r"blind depth from the top of (pad_\d+)", notes.get(name, ""))
+            if pad_note and thick_key == "base_t" and pad_note.group(1) + "_h" in scalars:
+                # Measured from the pad top, so the slot may be deeper than the plate.
+                pad_h = pad_note.group(1) + "_h"
+                limit = thick + float(scalars[pad_h])
+                limit_key = f"base_t + {pad_h}"
+            if float(value) >= limit - 1e-9:
                 raise GeometryError(
                     f"{name}={format_number(value)} breaks through the plate "
-                    f"({thick_key} is {format_number(thick)} mm)"
+                    f"({limit_key} is {format_number(limit)} mm)"
                 )
     for name in scalars:
         matched = _SLOT_LEN.fullmatch(name)
