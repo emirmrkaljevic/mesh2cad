@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.44.0 - 2026-12-30
+
+- Parametric CadQuery, OpenSCAD, and FreeCAD export write round Z holes and obround slots that open on the top face of a rectangular pad, and hole patterns that go through a pad. Depths from a pad top are measured from that top, so a blind depth is checked against `base_t + pad_N_h`.
+- `mesh2cad edit` checks far more edits before writing anything. It refuses, with a plain message, an edit that would move a hole, slot, pattern, or boss into a place the script cannot build: holes and slots that overlap each other or a boss, features that cut into the side of a boss or a pad, features that cut into rounded corners, `outline_fillet_r`, `edge_fillet_r`, or `extrude_draft`, blind, counterbore, and countersink depths that break through the part or collide with floor and rim fillets, hole chamfers and rim fillets that do not fit, boss fillets, rounds, and chamfers that do not fit the boss or its host face, pads that overlap, leave the top face, or cut into a rounded corner, and clip planes whose normal is zero. Nothing is written in those cases. The full list is in docs/parameters.md.
+- Clip planes pick their helper direction from the smallest normal component, which fixes a zero direction in the CadQuery and FreeCAD scripts for a normal along X.
+- STEP export refuses an open shell from a mesh with holes instead of calling it a valid solid, says why a write is refused instead of always blaming orientation, and no longer lets OCCT print transfer statistics to stdout and stderr.
+- CLI and MCP: plain errors for bad inputs, a tolerance that is not positive, and output paths that are the input mesh, have the wrong suffix, collide with another output, or cannot be written. `--json` works on `params` and `edit`, and `convert --json` emits valid JSON with script flags. The input mesh is loaded once instead of twice.
+- The accuracy gate is unchanged: max deviation at most max(4·tol, 0.1), volume error at most 1%.
+
 ## 0.43.0 - 2026-12-11
 
 - Parametric CadQuery, OpenSCAD, and FreeCAD export write a round on the free end of a straight round boss along Z on a box. `boss_N_top_r` is the radius of that round. CadQuery and FreeCAD fillet the circular edge at the free end. OpenSCAD subtracts a revolved square with a quarter circle removed. A fillet at the base stays `boss_N_fillet`, and both are written when they fit in the height. A hole through the boss stays `hole_N_d`, and the cutter is longer by `boss_N_h`. `mesh2cad edit`, `mesh2cad params`, and the MCP tools `list_params` / `edit_params` list `boss_N_top_r` as a radius. `boss_N_top_r` at or below 0 is refused. A radius at least half of `boss_N_d`, or greater than `boss_N_h`, is refused. A radius that meets the base fillet inside the boss is refused. Nothing is written in those cases. A cone-frustum boss with a free-end round stays refused.
