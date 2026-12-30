@@ -628,6 +628,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_slots_moved_into_pads(script, scalars)
         _check_holes_moved_into_pads(script, scalars)
         _check_blind_holes_moved_into_pads(script, scalars)
+        _check_patterns_moved_into_pads(script, scalars)
         _check_pads_on_plate(scalars)
         _check_pad_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
@@ -3011,6 +3012,52 @@ def _check_blind_holes_moved_into_pads(script: Script, scalars: dict[str, float]
                     f"{prefix}_d ends up inside {owner}, and its blind depth "
                     f"is measured from the top face of the plate"
                 )
+
+
+def _pattern_cutter_reach(model: str, prefix: str) -> tuple[bool, str | None]:
+    """Read how far up the cutters of a hole pattern go, in any of the three formats."""
+    n = re.escape(prefix)
+    span = r"base_t \+ (?:(pad_[0-9]+)_h \+ )?2"
+    patterns = (
+        rf"\.circle\({n}_d / 2\)\.extrude\({span}\)",
+        rf"Part\.makeCylinder\({n}_d / 2, {span}, App\.Vector\(_x, _y, base_z0 - 1\)",
+        rf"cylinder\(h={span}, d={n}_d\)",
+    )
+    for pattern in patterns:
+        found = re.search(pattern, model)
+        if found:
+            return True, found.group(1)
+    return False, None
+
+
+def _check_patterns_moved_into_pads(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse an edit where a hole of a pattern ends up inside a pad its cutter does not clear."""
+    pads = _pads(scalars)
+    if not pads:
+        return
+    for name in scalars:
+        for regex, kind in ((_ROW_N, "row"), (_GRID_NX, "grid"), (_CIRCLE_N, "circle")):
+            matched = regex.fullmatch(name)
+            if not matched or not matched.group(1).startswith("hole_"):
+                continue
+            prefix = matched.group(1)
+            diameter = scalars.get(f"{prefix}_d")
+            if diameter is None:
+                continue
+            known, above = _pattern_cutter_reach(script.model, prefix)
+            if not known:
+                continue
+            radius = float(diameter) / 2.0
+            for x, y in _pattern_centers(prefix, kind, scalars):
+                for owner, px, py, half_w, half_l in pads:
+                    if owner == above:
+                        continue
+                    if (abs(float(x) - px) + radius <= half_w + 1e-6
+                            and abs(float(y) - py) + radius <= half_l + 1e-6):
+                        raise GeometryError(
+                            f"{prefix}_d ends up inside {owner}, and its cutter does not "
+                            f"cut through {owner}"
+                        )
 
 
 def _check_pads_on_plate(scalars: dict[str, float]) -> None:

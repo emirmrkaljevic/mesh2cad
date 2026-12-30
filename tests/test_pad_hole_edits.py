@@ -84,3 +84,19 @@ def test_edit_blind_hole_from_plate_top_moved_into_a_pad_is_refused(tmp_path):
         for changes in ({f"{plate_hole}_x": 20.0}, {"pad_1_x": 30.0, "pad_1_w": 54.0}):
             with pytest.raises(GeometryError, match=rf"{plate_hole}_d ends up inside pad_1"):
                 check_edit(str(path), changes)
+
+
+@pytest.mark.parametrize("kind,points", [
+    ("row", [(38.0, 20.0), (46.0, 20.0), (54.0, 20.0)]),
+    ("grid", [(40.0, 16.0), (50.0, 16.0), (40.0, 24.0), (50.0, 24.0)]),
+    ("circle", [(51.0, 20.0), (46.0, 25.0), (41.0, 20.0), (46.0, 15.0)]),
+])
+def test_edit_hole_pattern_covered_by_a_wider_pad_is_refused(tmp_path, kind, points):
+    solid = _pad(_plate())
+    for x, y in points:
+        solid = _hole(solid, x, y=y, d=3.0)
+    for path in _write(tmp_path, solid).values():
+        assert f"hole_{kind}_1_d" in path.read_text()
+        check_edit(str(path), {"pad_1_h": 5.0})
+        with pytest.raises(GeometryError, match=rf"hole_{kind}_1_d ends up inside pad_1"):
+            check_edit(str(path), {"pad_1_x": 31.0, "pad_1_w": 56.0, "pad_1_l": 24.0})
