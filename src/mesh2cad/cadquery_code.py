@@ -65,7 +65,7 @@ from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parame
                          bracket_profile_exprs, cadquery_axis_dir, cbore_cut_span,
                          chamfer_is_square, deviation_problem, extract, hole_cut_span,
                          iter_bracket_holes, named_parameters, recognize)
-from .patterns import iter_box_patterns, iter_bracket_patterns, pattern_attempts, python_pattern_cuts
+from .patterns import iter_box_patterns, iter_bracket_patterns, pattern_attempts, python_pattern_cuts, box_python_pattern_cuts
 from .slots import cadquery_slot_cut
 
 __all__ = ["Unsupported", "check", "extract", "render", "run_script", "to_cadquery"]
@@ -481,7 +481,7 @@ def render(feats: dict, tol: float = 0.01, source: str | None = None) -> str:
                 body.append(_cq_fillet(
                     f"{n}_x, {n}_y, top + {n}_h", f"{n}_d / 2", f"{n}_top_r"))
     for prefix, kind in iter_box_patterns(feats):
-        body.extend(python_pattern_cuts(prefix, kind, "cadquery"))
+        body.extend(box_python_pattern_cuts(feats, prefix, kind, "cadquery"))
     for i, d in enumerate(feats["holes"], 1):
         n = f"hole_{i}"
         if d.get("axis", "Z") != "Z":

@@ -60,7 +60,7 @@ from .extrude import (SIDE_FAR_PY, SIDE_WALL_PY, boss_base_z, boss_frustum_ends,
                       profile_has_side_boss, profile_has_side_through_hole,
                       profile_parameters, profile_point_lists, side_boss_hole_cut,
                       side_boss_solid)
-from .patterns import iter_box_patterns, iter_bracket_patterns, pattern_attempts, python_pattern_cuts
+from .patterns import iter_box_patterns, iter_bracket_patterns, pattern_attempts, python_pattern_cuts, box_python_pattern_cuts
 from .slots import FREECAD_SLOT_FN, freecad_slot_cut
 from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parameters,
                          bracket_profile_exprs, cbore_cut_span, chamfer_is_square,
@@ -418,7 +418,7 @@ def _render_box(feats: dict, tol: float, source: str | None) -> str:
                 body.append(_fc_fillet(
                     f"{n}_x, {n}_y, top + {n}_h", f"{n}_d / 2", f"{n}_top_r"))
     for prefix, kind in iter_box_patterns(feats):
-        body.extend(python_pattern_cuts(prefix, kind, "freecad"))
+        body.extend(box_python_pattern_cuts(feats, prefix, kind, "freecad"))
     for i, d in enumerate(feats["holes"], 1):
         n = f"hole_{i}"
         if d.get("axis", "Z") != "Z":

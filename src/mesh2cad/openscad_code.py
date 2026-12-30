@@ -66,7 +66,7 @@ from .parametric import (Unsupported, axis_point_expr, boss_span, bracket_parame
                          bracket_profile_exprs, cbore_cut_span, chamfer_is_square,
                          deviation_problem, hole_cut_span, iter_bracket_holes,
                          named_parameters, openscad_axis_rotate, recognize)
-from .patterns import (iter_box_patterns, iter_bracket_patterns, openscad_pattern_cut,
+from .patterns import (iter_box_patterns, iter_bracket_patterns, openscad_pattern_cut, box_openscad_pattern_cut,
                        pattern_attempts)
 from .report import deviation
 from .slots import openscad_slot_cut
@@ -442,7 +442,7 @@ def _boss_top_rounds(feats: dict) -> list[str]:
 def _cuts(feats: dict) -> list[str]:
     cuts = _boss_top_rounds(feats)
     for prefix, kind in iter_box_patterns(feats):
-        cuts.append(openscad_pattern_cut(prefix, kind))
+        cuts.append(box_openscad_pattern_cut(feats, prefix, kind))
     for i, d in enumerate(feats["holes"], 1):
         n = f"hole_{i}"
         if d.get("axis", "Z") != "Z":

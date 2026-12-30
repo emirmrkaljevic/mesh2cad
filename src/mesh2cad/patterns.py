@@ -550,6 +550,26 @@ def apply_hole_patterns(feats: dict, tol: float) -> dict:
     changed = False
     if "holes" in feats:
         kept, rows, grids, circles = partition_holes(list(feats["holes"]), tol)
+        # Plain through-holes that leave through the same pad top form their
+        # own patterns. They are not mixed with holes of the plate or another pad.
+        pad_ids = sorted({h["through_pad"] for h in feats["holes"] if h.get("through_pad")})
+        for pad_id in pad_ids:
+            originals = [h for h in feats["holes"] if h.get("through_pad") == pad_id]
+            copies = [{k: v for k, v in h.items() if k != "through_pad"} for h in originals]
+            pad_kept, pad_rows, pad_grids, pad_circles = partition_holes(copies, tol)
+            if not (pad_rows or pad_grids or pad_circles):
+                continue
+            kept_ids = {id(h) for h in pad_kept}
+            for original, plain in zip(originals, copies):
+                if id(plain) not in kept_ids:
+                    kept = [h for h in kept if h is not original]
+            for group, found in ((rows, pad_rows), (grids, pad_grids), (circles, pad_circles)):
+                for pattern in found:
+                    pattern["through_pad"] = int(pad_id)
+                group.extend(found)
+            rows.sort(key=lambda r: (r["y"], r["x"], r["angle"], r["d"]))
+            grids.sort(key=lambda g: (g["y"], g["x"], g["d"]))
+            circles.sort(key=lambda c: (c["cy"], c["cx"], c["r"], c["angle"], c["d"]))
         if rows or grids or circles:
             changed = True
             copied = copy()
@@ -766,3 +786,23 @@ def openscad_pattern_cut(prefix: str, kind: str) -> str:
         f"               base_z0 - 1])\n"
         f"      cylinder(h=base_t + 2, d={prefix}_d);"
     )
+
+
+def _box_pattern_span(feats: dict, prefix: str, kind: str) -> str:
+    key = {"row": "hole_rows", "grid": "hole_grids", "circle": "hole_circles"}[kind]
+    pattern = feats[key][int(prefix.rsplit("_", 1)[1]) - 1]
+    if pattern.get("through_pad"):
+        return f"base_t + pad_{int(pattern['through_pad'])}_h + 2"
+    return "base_t + 2"
+
+
+def box_python_pattern_cuts(feats: dict, prefix: str, kind: str, style: str) -> list[str]:
+    """Python pattern loop on a box, lengthened when the pattern goes through a pad."""
+    lines = python_pattern_cuts(prefix, kind, style)
+    span = _box_pattern_span(feats, prefix, kind)
+    return [line.replace("base_t + 2", span) for line in lines]
+
+
+def box_openscad_pattern_cut(feats: dict, prefix: str, kind: str) -> str:
+    """OpenSCAD pattern loop on a box, lengthened when the pattern goes through a pad."""
+    return openscad_pattern_cut(prefix, kind).replace("base_t + 2", _box_pattern_span(feats, prefix, kind))
