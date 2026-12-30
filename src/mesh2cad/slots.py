@@ -43,6 +43,7 @@ def _unit_plane(plane: Plane):
 def _plate_z(m, regions, tol: float):
     """``(zmin, ztop)`` from the horizontal faces, or None."""
     levels = []
+    up_levels = []
     floor = max(0.012 * float(m.area), 2.0)
     for region in regions:
         surf = region.surface
@@ -55,6 +56,8 @@ def _plate_z(m, regions, tol: float):
         if abs(float(normal[2])) < math.cos(math.radians(12.0)):
             continue
         levels.append(level / float(normal[2]))
+        if float(m.face_normals[region.faces][:, 2].mean()) > 0:
+            up_levels.append(levels[-1])
     if len(levels) < 2:
         return None
     z0, z1 = float(min(levels)), float(max(levels))
@@ -62,7 +65,8 @@ def _plate_z(m, regions, tol: float):
         return None
     # A pad or a boss raises the highest face above the plate top. The plate
     # top is then the lowest top of a vertical side wall that stands on the
-    # bottom and ends on a horizontal level.
+    # bottom and ends on an upward facing horizontal level. The floor of a
+    # blind slot cut from the bottom faces down, so it is not a plate top.
     eps = max(6.0 * tol, 0.55)
     tops = []
     for region in regions:
@@ -81,7 +85,7 @@ def _plate_z(m, regions, tol: float):
         top = float(verts[:, 2].max())
         if top >= z1 - eps or top <= z0 + max(8.0 * tol, 1.0):
             continue
-        if any(abs(top - lv) <= eps for lv in levels):
+        if any(abs(top - lv) <= eps for lv in up_levels):
             tops.append(top)
     if tops:
         z1 = min(tops)
@@ -465,7 +469,11 @@ def _blind_span(a: dict, b: dict, z0: float, z1: float, tol: float):
             return None
         # The ends stop on the face the slot opens on. That is the plate top,
         # or the top of a pad when the slot is drilled from a pad.
-        return inner, max(float(a["zhi"]), float(b["zhi"])), opening
+        top = max(float(a["zhi"]), float(b["zhi"]))
+        if top <= z1 + max(6.0 * tol, 0.55):
+            # Noise lifts a few cap vertices above the plate top.
+            top = z1
+        return inner, top, opening
     if abs(float(a["zhi"]) - float(b["zhi"])) > slack:
         return None
     inner = max(float(a["zhi"]), float(b["zhi"]))
