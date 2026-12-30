@@ -627,6 +627,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_pad_blind_slots(script, scalars)
         _check_slots_moved_into_pads(script, scalars)
         _check_holes_moved_into_pads(script, scalars)
+        _check_blind_holes_moved_into_pads(script, scalars)
         _check_pads_on_plate(scalars)
         _check_pad_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
@@ -2967,6 +2968,48 @@ def _check_holes_moved_into_pads(script: Script, scalars: dict[str, float]) -> N
                 raise GeometryError(
                     f"{prefix}_d ends up inside {owner}, and its cutter does not "
                     f"cut through {owner}"
+                )
+
+
+def _check_blind_holes_moved_into_pads(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse an edit where a blind hole from the plate top ends up inside a pad.
+
+    Such a hole is cut from top - hole_N_depth to 1 mm above the plate.
+    Under a pad it would start inside the pad and leave a closed cavity or
+    cut only part of the pad. Holes from the bottom face are not affected.
+    """
+    pads = _pads(scalars)
+    if not pads:
+        return
+    notes = script.notes()
+    for name, value in scalars.items():
+        matched = _HOLE_D.fullmatch(name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        prefix = f"hole_{idx}"
+        if f"{prefix}_depth" not in scalars:
+            continue
+        if notes.get(f"{prefix}_depth", "").strip() != "blind depth from top face":
+            continue
+        if (_hole_axis(idx, scalars, notes) or "Z") != "Z":
+            continue
+        if f"{prefix}_x" not in scalars or f"{prefix}_y" not in scalars:
+            continue
+        cutters = (
+            f"origin=({prefix}_x, {prefix}_y, top - {prefix}_depth)).circle({prefix}_d / 2)",
+            f"translate([{prefix}_x, {prefix}_y, top - {prefix}_depth])",
+            f"{prefix}_depth + 1, App.Vector({prefix}_x, {prefix}_y, top - {prefix}_depth)",
+        )
+        if not any(cutter in script.model for cutter in cutters):
+            continue
+        _owner, radius = _hole_mouth_radius(idx, float(value), scalars, notes)
+        x, y = float(scalars[f"{prefix}_x"]), float(scalars[f"{prefix}_y"])
+        for owner, px, py, half_w, half_l in pads:
+            if abs(x - px) + radius <= half_w + 1e-6 and abs(y - py) + radius <= half_l + 1e-6:
+                raise GeometryError(
+                    f"{prefix}_d ends up inside {owner}, and its blind depth "
+                    f"is measured from the top face of the plate"
                 )
 
 

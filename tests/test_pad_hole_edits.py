@@ -66,3 +66,21 @@ def test_edit_through_hole_in_its_pad_and_between_two_pads(tmp_path):
         check_edit(str(path), {"hole_1_y": 5.0})
         with pytest.raises(GeometryError, match=r"hole_1_d ends up inside pad_1"):
             check_edit(str(path), {"hole_1_x": 45.0})
+
+
+def test_edit_blind_hole_from_plate_top_moved_into_a_pad_is_refused(tmp_path):
+    from mesh2cad.params import load
+
+    solid = _hole(_pad(_plate()), 45.0, z=6.0, height=6.0)
+    solid = _hole(solid, 10.0, z=11.0, height=5.0, d=3.0)
+    for path in _write(tmp_path, solid).values():
+        text = path.read_text()
+        assert "blind depth from top face" in text
+        assert "blind depth from the top of pad_1" in text
+        sc = load(str(path)).scalars()
+        plate_hole = "hole_1" if abs(sc["hole_1_x"] - 45.0) < 0.01 else "hole_2"
+        pad_hole = "hole_2" if plate_hole == "hole_1" else "hole_1"
+        check_edit(str(path), {f"{plate_hole}_x": 46.0, f"{pad_hole}_x": 12.0})
+        for changes in ({f"{plate_hole}_x": 20.0}, {"pad_1_x": 30.0, "pad_1_w": 54.0}):
+            with pytest.raises(GeometryError, match=rf"{plate_hole}_d ends up inside pad_1"):
+                check_edit(str(path), changes)
