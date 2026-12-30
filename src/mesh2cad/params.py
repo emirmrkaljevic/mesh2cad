@@ -2841,22 +2841,30 @@ def _check_pad_blind_slots(script: Script, scalars: dict[str, float]) -> None:
             )
 
 
-def _slot_through_pads(text: str, prefix: str) -> set[str]:
-    """Pads whose height is in the through cutter of one slot.
+def _slot_cutter_reach(text: str, prefix: str) -> tuple[bool, set[str]]:
+    """How far up the cutter of one slot goes, read from the model text.
 
-    A through slot cut through a pad has a cutter base_t + pad_N_h + 2 long.
-    A through slot of the plate has base_t + 2.
+    Returns whether the cutter is one of the plate (a through cutter
+    base_t + 2 long, or a blind cutter from the top face that ends 1 mm
+    above that face) and the pads whose height is in a through cutter
+    base_t + pad_N_h + 2. A script without such a cutter gives False.
     """
     lines = text.splitlines()
     pads: set[str] = set()
+    plate = False
     for i, line in enumerate(lines):
         if not re.search(rf"\b{prefix}_x\b", line):
             continue
         window = " ".join(lines[i:i + 4])
         if f"d={prefix}_w" not in window and "slot2D" not in window and "_slot(" not in window:
             continue
-        pads |= set(re.findall(r"base_t \+ (pad_\d+)_h \+ 2", window))
-    return pads
+        found = set(re.findall(r"base_t \+ (pad_\d+)_h \+ 2", window))
+        pads |= found
+        if not found and re.search(r"base_t \+ 2\b", window):
+            plate = True
+        if re.search(rf"\btop - {prefix}_depth\b", window):
+            plate = True
+    return plate, pads
 
 
 def _check_slots_moved_into_pads(script: Script, scalars: dict[str, float]) -> None:
@@ -2887,7 +2895,10 @@ def _check_slots_moved_into_pads(script: Script, scalars: dict[str, float]) -> N
         ):
             continue
         radius = float(width) / 2.0
-        through = _slot_through_pads(script.text, prefix) if f"{prefix}_depth" not in scalars else set()
+        plate, through = _slot_cutter_reach(script.text, prefix)
+        if not plate and not through:
+            # A cutter this check cannot read is left to the rebuild check.
+            continue
         for owner, px, py, half_w, half_l in pads:
             if owner in through:
                 continue

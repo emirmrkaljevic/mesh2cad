@@ -227,3 +227,15 @@ def test_edit_through_slot_in_its_pad_stays_allowed(tmp_path):
         edit_script(str(path), {"slot_1_x": 31.0}, output_script=str(tmp_path / f"in_ok.{ext}"))
         # Moved off its pad, the longer cutter still cuts a through slot.
         edit_script(str(path), {"slot_1_x": 52.0}, output_script=str(tmp_path / f"off_ok.{ext}"))
+
+def test_slot_cutter_reach_reads_plate_and_pad_cutters():
+    from mesh2cad.params import _slot_cutter_reach
+
+    plate = "s = slot(slot_1_x, slot_1_y,\n  d=slot_1_w, h=base_t + 2)"
+    pad = "s = slot(slot_1_x, slot_1_y,\n  d=slot_1_w, h=base_t + pad_2_h + 2)"
+    blind = "s = slot(slot_1_x, slot_1_y,\n  d=slot_1_w, z=top - slot_1_depth)"
+    other = "s = slot(slot_1_x, slot_1_y,\n  d=slot_1_w, h=40)"
+    assert _slot_cutter_reach(plate, "slot_1") == (True, set())
+    assert _slot_cutter_reach(pad, "slot_1") == (False, {"pad_2"})
+    assert _slot_cutter_reach(blind, "slot_1") == (True, set())
+    assert _slot_cutter_reach(other, "slot_1") == (False, set())
