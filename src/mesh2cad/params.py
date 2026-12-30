@@ -626,6 +626,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_pad_blind_holes(script, scalars)
         _check_pad_blind_slots(script, scalars)
         _check_slots_moved_into_pads(script, scalars)
+        _check_holes_moved_into_pads(script, scalars)
         _check_pads_on_plate(scalars)
         _check_pad_boss_overlaps(script, scalars)
     _check_corner_rounds(script, scalars)
@@ -2909,6 +2910,63 @@ def _check_slots_moved_into_pads(script: Script, scalars: dict[str, float]) -> N
                 raise GeometryError(
                     f"{prefix}_w ends up inside {owner}, and its cutter does not "
                     f"reach the top of {owner}"
+                )
+
+
+def _through_hole_cutter(model: str, prefix: str) -> tuple[bool, str | None]:
+    """Read the vertical span of a Z through-hole cutter in any of the three formats.
+
+    Returns whether a cutter was found and the pad or boss that lengthens it.
+    """
+    n = re.escape(prefix)
+    span = r"base_t \+ (?:((?:pad|boss)_\d+)_h \+ )?2"
+    patterns = (
+        rf"origin=\({n}_x, {n}_y, base_z0 - 1\)\)\.circle\({n}_d / 2\)\.extrude\({span}\)",
+        rf"translate\(\[{n}_x, {n}_y, base_z0 - 1\]\)\s*cylinder\(h={span}, d={n}_d\)",
+        rf"Part\.makeCylinder\({n}_d / 2, {span}, App\.Vector\({n}_x, {n}_y, base_z0 - 1\)",
+    )
+    for pattern in patterns:
+        found = re.search(pattern, model)
+        if found:
+            return True, found.group(1)
+    return False, None
+
+
+def _check_holes_moved_into_pads(script: Script, scalars: dict[str, float]) -> None:
+    """Refuse an edit where a through hole ends up inside a pad its cutter was not written for.
+
+    A plate hole has a cutter base_t + 2 long. Inside a pad it stops 1 mm
+    above the plate, so the hole is no longer a through hole. A hole that
+    crosses the pad edge is already refused as an overlap.
+    """
+    pads = _pads(scalars)
+    if not pads:
+        return
+    notes = script.notes()
+    for name, value in scalars.items():
+        matched = _HOLE_D.fullmatch(name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        prefix = f"hole_{idx}"
+        if (_hole_axis(idx, scalars, notes) or "Z") != "Z":
+            continue
+        if f"{prefix}_x" not in scalars or f"{prefix}_y" not in scalars:
+            continue
+        if f"{prefix}_depth" in scalars:
+            continue
+        known, above = _through_hole_cutter(script.model, prefix)
+        if not known:
+            continue
+        _owner, radius = _hole_mouth_radius(idx, float(value), scalars, notes)
+        x, y = float(scalars[f"{prefix}_x"]), float(scalars[f"{prefix}_y"])
+        for owner, px, py, half_w, half_l in pads:
+            if owner == above:
+                continue
+            if abs(x - px) + radius <= half_w + 1e-6 and abs(y - py) + radius <= half_l + 1e-6:
+                raise GeometryError(
+                    f"{prefix}_d ends up inside {owner}, and its cutter does not "
+                    f"cut through {owner}"
                 )
 
 
