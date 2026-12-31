@@ -17,7 +17,7 @@ from mesh2cad.cadquery_code import to_cadquery  # noqa: E402
 from mesh2cad.convert import convert_mesh  # noqa: E402
 from mesh2cad.freecad_code import to_freecad  # noqa: E402
 from mesh2cad.openscad_code import to_openscad  # noqa: E402
-from mesh2cad.params import GeometryError, edit_script  # noqa: E402
+from mesh2cad.params import GeometryError, check_edit, edit_script  # noqa: E402
 from mesh2cad.parametric import Unsupported  # noqa: E402
 from parts import to_mesh  # noqa: E402
 
@@ -175,3 +175,62 @@ def test_edit_bottom_blind_hole_on_a_plate_with_a_pad(tmp_path):
     assert "hole_1_depth = 8.0" in (tmp_path / "deeper.py").read_text()
     with pytest.raises(GeometryError, match=r"breaks through the plate"):
         edit_script(str(path), {"hole_1_depth": 10.0}, output_script=str(tmp_path / "through.py"))
+
+
+def _bottom_into_pad(x=30.0, depth=12.0, y=20.0):
+    return _pad(_plate()).cut(
+        cq.Workplane("XY", origin=(x, y, -1)).circle(2.0).extrude(depth + 1)
+    )
+
+
+@pytest.mark.parametrize("depth", [10.5, 12.0, 13.5])
+def test_blind_hole_from_bottom_ends_inside_a_pad(depth):
+    solid = _bottom_into_pad(depth=depth)
+    code, scad, macro, q = _scripts(solid)
+    p = _params(code)
+    assert p["base_t"] == pytest.approx(10.0, abs=0.01)
+    assert p["pad_1_h"] == pytest.approx(4.0, abs=0.01)
+    assert p["hole_1_depth"] == pytest.approx(depth, abs=0.01)
+    assert "blind depth from bottom face, ending inside pad_1" in code
+    if q is not None:
+        assert q["max_deviation"] < 0.05
+    env = {}
+    exec(compile(code, "bottom_into_pad.py", "exec"), env)
+    result = env["result"]
+    if isinstance(result, cq.Workplane):
+        result = result.val()
+    assert result.Volume() == pytest.approx(solid.val().Volume(), rel=0.001)
+    assert result.isInside(cq.Vector(30, 20, depth + 0.1))
+    assert not result.isInside(cq.Vector(30, 20, depth - 0.5))
+    for text in (code, scad, macro):
+        assert "hole_1_x, hole_1_y, base_z0 - 1" in text.replace("[", "").replace("]", "")
+
+
+def test_edit_blind_hole_from_bottom_inside_a_pad(tmp_path):
+    code, scad, macro, _ = _scripts(_bottom_into_pad(depth=12.0))
+    for ext, text in (("py", code), ("scad", scad), ("FCMacro", macro)):
+        path = tmp_path / f"bottom_pad.{ext}"
+        path.write_text(text)
+        out = tmp_path / f"out.{ext}"
+        check_edit(str(path), {"hole_1_depth": 13.0, "hole_1_x": 32.0})
+        for changes, message in (
+            ({"hole_1_depth": 14.0}, r"base_t \+ pad_1_h is 14"),
+            ({"pad_1_h": 2.0}, r"base_t \+ pad_1_h is 12"),
+            ({"hole_1_x": 50.0}, r"hole_1 must stay inside pad_1"),
+            ({"hole_1_x": 37.0}, r"hole_1 must stay inside pad_1"),
+            ({"pad_1_x": 46.0}, r"hole_1 must stay inside pad_1"),
+            ({"hole_1_d": 13.0}, r"hole_1 must stay inside pad_1"),
+        ):
+            with pytest.raises(GeometryError, match=message):
+                edit_script(str(path), changes, output_script=str(out))
+            assert not out.exists()
+        # A shallower hole ends in the plate and may move away from the pad.
+        edit_script(str(path), {"hole_1_depth": 6.0, "hole_1_x": 50.0}, output_script=str(out))
+        assert _params(out.read_text())["hole_1_depth"] == pytest.approx(6.0)
+
+
+def test_bottom_hole_ending_inside_a_pad_must_fit_in_that_pad():
+    # The cylinder stops at z=12 but crosses the side of the pad.
+    res = _convert(_bottom_into_pad(x=38.0, depth=12.0))
+    with pytest.raises(Unsupported):
+        to_cadquery(res.mesh, res.regions, res.tol)

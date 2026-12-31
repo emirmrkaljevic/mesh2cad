@@ -1158,6 +1158,21 @@ def _assign_boss_holes(feats: dict, zmin: float, ztop: float, eps: float) -> Non
             hole["depth"] = zb - zmin
             hole["from"] = -1
             continue
+        if feats.get("pads") and zb > ztop + eps:
+            # Blind from the bottom face, with its floor inside one pad.
+            for index, pad in enumerate(feats["pads"], 1):
+                pad_top = ztop + float(pad["h"])
+                if zb >= pad_top - eps:
+                    continue
+                dx = abs(float(hole["x"]) - float(pad["cx"])) + ra
+                dy = abs(float(hole["y"]) - float(pad["cy"])) + ra
+                if dx < float(pad["w"]) / 2.0 and dy < float(pad["l"]) / 2.0:
+                    hole["depth"] = zb - zmin
+                    hole["from"] = -1
+                    hole["stops_in_pad"] = index
+                    break
+            if "stops_in_pad" in hole:
+                continue
         raise Unsupported("hole does not start at the top face")
 
 
@@ -2234,6 +2249,9 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
             if "depth" in d:
                 if d.get("from_pad"):
                     p(f"{n}_depth", d["depth"], f"blind depth from the top of pad_{d['from_pad']}")
+                elif d.get("stops_in_pad"):
+                    p(f"{n}_depth", d["depth"],
+                      f"blind depth from bottom face, ending inside pad_{d['stops_in_pad']}")
                 elif d.get("from", 1) < 0:
                     p(f"{n}_depth", d["depth"], "blind depth from bottom face")
                 else:

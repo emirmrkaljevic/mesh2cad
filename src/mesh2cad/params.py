@@ -1066,6 +1066,29 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
             pad_h = pad_note.group(1) + "_h"
             limit = float(scalars["base_t"]) + float(scalars[pad_h])
             limit_note = f"base_t + {pad_h} is {format_number(limit)} mm"
+        elif (bottom_pad := re.search(r"blind depth from bottom face, ending inside (pad_\d+)", note)) \
+                and "base_t" in scalars and bottom_pad.group(1) + "_h" in scalars:
+            pad = bottom_pad.group(1)
+            prefix = f"hole_{idx}"
+            reach_now = float(value) + _drill_tip_height(scalars, idx)
+            thick = float(scalars["base_t"])
+            limit = thick
+            limit_note = f"base_t is {format_number(limit)} mm"
+            # A floor taken back into the plate no longer depends on the pad.
+            if reach_now >= thick - 1e-9:
+                pads = {item[0]: item for item in _pads(scalars)}
+                diameter = scalars.get(f"{prefix}_d")
+                if pad in pads and diameter is not None and f"{prefix}_x" in scalars and f"{prefix}_y" in scalars:
+                    _p, px, py, half_w, half_l = pads[pad]
+                    radius = float(diameter) / 2.0
+                    if abs(float(scalars[f"{prefix}_x"]) - px) + radius > half_w + 1e-6 or \
+                            abs(float(scalars[f"{prefix}_y"]) - py) + radius > half_l + 1e-6:
+                        raise GeometryError(
+                            f"{name}={format_number(value)} reaches into {pad}, "
+                            f"so {prefix} must stay inside {pad}"
+                        )
+                    limit = thick + float(scalars[f"{pad}_h"])
+                    limit_note = f"base_t + {pad}_h is {format_number(limit)} mm"
         elif "base_t" in scalars:
             axis = _hole_axis(idx, scalars, notes) or "Z"
             span_key = {"X": "base_x", "Y": "base_y", "Z": "base_t"}[axis]
