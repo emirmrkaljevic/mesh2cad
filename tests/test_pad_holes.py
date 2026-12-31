@@ -149,3 +149,29 @@ def test_edit_blind_hole_moved_off_its_pad_is_refused(tmp_path):
         # Crossing the pad edge keeps the overlap refusal.
         with pytest.raises(GeometryError, match=r"hole_1_d overlaps pad_1"):
             edit_script(path, {"hole_1_x": 36.0}, output_script=str(tmp_path / "edge.py"))
+
+@pytest.mark.parametrize("x", [30.0, 50.0])
+def test_blind_hole_from_the_bottom_face_on_a_plate_with_a_pad(x):
+    # Under the pad (x=30) and beside it (x=50). The floor is 6 mm up, inside the plate.
+    solid = _pad(_plate()).cut(cq.Workplane("XY", origin=(x, 20.0, -1)).circle(2.0).extrude(7))
+    code, scad, macro, q = _scripts(solid)
+    p = _params(code)
+    assert p["hole_1_d"] == pytest.approx(4.0, abs=0.01)
+    assert p["hole_1_x"] == pytest.approx(x, abs=0.01)
+    assert p["hole_1_depth"] == pytest.approx(6.0, abs=0.01)
+    assert "blind depth from bottom face" in code
+    if q is not None:
+        assert q["max_deviation"] < 0.05
+    for text in (code, scad, macro):
+        assert "hole_1_x, hole_1_y, base_z0 - 1" in text.replace("[", "").replace("]", "")
+
+
+def test_edit_bottom_blind_hole_on_a_plate_with_a_pad(tmp_path):
+    solid = _pad(_plate()).cut(cq.Workplane("XY", origin=(50.0, 20.0, -1)).circle(2.0).extrude(7))
+    code, _, _, _ = _scripts(solid)
+    path = tmp_path / "bottom.py"
+    path.write_text(code)
+    edit_script(str(path), {"hole_1_depth": 8.0}, output_script=str(tmp_path / "deeper.py"))
+    assert "hole_1_depth = 8.0" in (tmp_path / "deeper.py").read_text()
+    with pytest.raises(GeometryError, match=r"breaks through the plate"):
+        edit_script(str(path), {"hole_1_depth": 10.0}, output_script=str(tmp_path / "through.py"))

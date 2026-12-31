@@ -434,6 +434,8 @@ def _render_box(feats: dict, tol: float, source: str | None) -> str:
             start = f"top - {n}_depth"
             if d.get("from_pad"):
                 start = f"top + pad_{d['from_pad']}_h - {n}_depth"
+            elif d.get("from", 1) < 0:
+                start = "base_z0 - 1"
             body.append(
                 f"result = result.cut(Part.makeCylinder({n}_d / 2, {n}_depth + 1, "
                 f"App.Vector({n}_x, {n}_y, {start}), App.Vector(0, 0, 1)))"

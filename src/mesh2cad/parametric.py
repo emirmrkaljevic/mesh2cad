@@ -1152,6 +1152,12 @@ def _assign_boss_holes(feats: dict, zmin: float, ztop: float, eps: float) -> Non
         if pad_index is not None:
             hole["through_pad"] = pad_index
             continue
+        if feats.get("pads") and zmin + eps < zb < ztop - eps:
+            # Blind from the bottom face, stopping inside the plate. A plate
+            # without pads goes to the outline fitter, which already names it.
+            hole["depth"] = zb - zmin
+            hole["from"] = -1
+            continue
         raise Unsupported("hole does not start at the top face")
 
 
@@ -2228,6 +2234,8 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
             if "depth" in d:
                 if d.get("from_pad"):
                     p(f"{n}_depth", d["depth"], f"blind depth from the top of pad_{d['from_pad']}")
+                elif d.get("from", 1) < 0:
+                    p(f"{n}_depth", d["depth"], "blind depth from bottom face")
                 else:
                     p(f"{n}_depth", d["depth"], "blind depth from top face")
             if "floor_r" in d:

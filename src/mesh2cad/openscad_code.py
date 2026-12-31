@@ -456,6 +456,8 @@ def _cuts(feats: dict) -> list[str]:
             start = f"top - {n}_depth"
             if d.get("from_pad"):
                 start = f"top + pad_{d['from_pad']}_h - {n}_depth"
+            elif d.get("from", 1) < 0:
+                start = "base_z0 - 1"
             cuts.append(
                 f"translate([{n}_x, {n}_y, {start}])\n"
                 f"  cylinder(h={n}_depth + 1, d={n}_d);"

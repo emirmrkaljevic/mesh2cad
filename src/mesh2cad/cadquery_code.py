@@ -499,6 +499,8 @@ def render(feats: dict, tol: float = 0.01, source: str | None = None) -> str:
             start = f"top - {n}_depth"
             if d.get("from_pad"):
                 start = f"top + pad_{d['from_pad']}_h - {n}_depth"
+            elif d.get("from", 1) < 0:
+                start = "base_z0 - 1"
             body.append(f"result = result.cut(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, {start}))"
                         f".circle({n}_d / 2).extrude({n}_depth + 1))")
         else:
