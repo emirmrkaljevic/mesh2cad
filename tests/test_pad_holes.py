@@ -234,3 +234,37 @@ def test_bottom_hole_ending_inside_a_pad_must_fit_in_that_pad():
     res = _convert(_bottom_into_pad(x=38.0, depth=12.0))
     with pytest.raises(Unsupported):
         to_cadquery(res.mesh, res.regions, res.tol)
+
+
+
+def test_edit_deepens_a_bottom_hole_into_the_pad_above_it(tmp_path):
+    solid = _bottom_into_pad(depth=6.0)
+    code, scad, macro, _ = _scripts(solid)
+    assert "ending inside pad_" not in code
+    for ext, text in (("py", code), ("scad", scad), ("FCMacro", macro)):
+        path = tmp_path / f"shallow.{ext}"
+        path.write_text(text)
+        out = tmp_path / f"deep.{ext}"
+        edit_script(str(path), {"hole_1_depth": 12.0}, output_script=str(out))
+        assert _params(out.read_text())["hole_1_depth"] == pytest.approx(12.0)
+        if ext == "py":
+            from mesh2cad.cadquery_code import run_script
+            result = run_script(out.read_text())
+            if isinstance(result, cq.Workplane):
+                result = result.val()
+            assert result.volume == pytest.approx(_bottom_into_pad(depth=12.0).val().Volume(), rel=0.001)
+        # Lowering the plate also moves the floor into the pad.
+        check_edit(str(path), {"base_t": 5.0, "hole_1_depth": 8.0})
+        for changes in (
+            {"hole_1_depth": 14.0},
+            {"hole_1_depth": 12.0, "pad_1_h": 2.0},
+            {"hole_1_depth": 12.0, "hole_1_x": 37.0},
+            {"hole_1_depth": 12.0, "hole_1_x": 50.0},
+            {"hole_1_depth": 12.0, "pad_1_y": 32.0},
+        ):
+            with pytest.raises(GeometryError, match="breaks through the plate"):
+                check_edit(str(path), changes)
+        # The saved edit keeps the same checks on a later move.
+        with pytest.raises(GeometryError):
+            check_edit(str(out), {"hole_1_x": 50.0})
+        check_edit(str(out), {"hole_1_depth": 7.0, "hole_1_x": 50.0})

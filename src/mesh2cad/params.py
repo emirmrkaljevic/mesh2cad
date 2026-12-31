@@ -1096,6 +1096,24 @@ def _check_boss_blind_depth(script: Script, scalars: dict[str, float]) -> None:
                 continue
             limit = float(scalars[span_key])
             limit_note = f"{span_key} is {format_number(limit)} mm"
+            # A plain bottom hole may be deepened into the pad above it.
+            if axis == "Z" and note.strip() == "blind depth from bottom face":
+                reach_now = float(value) + _drill_tip_height(scalars, idx)
+                prefix = f"hole_{idx}"
+                if reach_now >= limit - 1e-9 and all(
+                    f"{prefix}_{key}" in scalars for key in ("x", "y", "d")
+                ):
+                    hx = float(scalars[f"{prefix}_x"])
+                    hy = float(scalars[f"{prefix}_y"])
+                    radius = float(scalars[f"{prefix}_d"]) / 2.0
+                    for pad, px, py, half_w, half_l in _pads(scalars):
+                        if f"{pad}_h" not in scalars:
+                            continue
+                        if abs(hx - px) + radius <= half_w + 1e-6 and \
+                                abs(hy - py) + radius <= half_l + 1e-6:
+                            limit = float(scalars["base_t"]) + float(scalars[f"{pad}_h"])
+                            limit_note = f"base_t + {pad}_h is {format_number(limit)} mm"
+                            break
         elif "boss_" not in note and (span := _hole_axis_span(script, scalars, idx, notes)) is not None:
             # Single outline and combined-extrusion scripts say "blind depth from the +Z end".
             limit, span_label = span
