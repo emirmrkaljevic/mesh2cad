@@ -2420,6 +2420,26 @@ def _check_slots(scalars, solids, mode: str, notes: dict[str, str] | None = None
                 pad_h = pad_note.group(1) + "_h"
                 limit = thick + float(scalars[pad_h])
                 limit_key = f"base_t + {pad_h}"
+            bottom_pad = re.search(r"blind depth from the bottom face, ending inside (pad_\d+)",
+                                   notes.get(name, ""))
+            if bottom_pad and thick_key == "base_t" and bottom_pad.group(1) + "_h" in scalars:
+                prefix = name[:-len("_depth")]
+                if float(value) >= thick - 1e-9:
+                    pad = bottom_pad.group(1)
+                    pads = {item[0]: item for item in _pads(scalars)}
+                    ends = _slot_ends(prefix, scalars)
+                    width = scalars.get(f"{prefix}_w")
+                    if pad in pads and len(ends) == 2 and width is not None:
+                        _p, px, py, half_w, half_l = pads[pad]
+                        radius = float(width) / 2.0
+                        if any(abs(ex - px) + radius > half_w + 1e-6 or
+                               abs(ey - py) + radius > half_l + 1e-6 for ex, ey in ends):
+                            raise GeometryError(
+                                f"{name}={format_number(value)} reaches into {pad}, "
+                                f"so {prefix} must stay inside {pad}"
+                            )
+                        limit = thick + float(scalars[f"{pad}_h"])
+                        limit_key = f"base_t + {pad}_h"
             if float(value) >= limit - 1e-9:
                 raise GeometryError(
                     f"{name}={format_number(value)} breaks through the plate "

@@ -18,7 +18,7 @@ from mesh2cad.cadquery_code import to_cadquery  # noqa: E402
 from mesh2cad.convert import convert_mesh  # noqa: E402
 from mesh2cad.freecad_code import to_freecad  # noqa: E402
 from mesh2cad.openscad_code import to_openscad  # noqa: E402
-from mesh2cad.params import GeometryError, edit_script  # noqa: E402
+from mesh2cad.params import GeometryError, check_edit, edit_script  # noqa: E402
 from mesh2cad.parametric import Unsupported  # noqa: E402
 from parts import to_mesh  # noqa: E402
 
@@ -239,3 +239,32 @@ def test_slot_cutter_reach_reads_plate_and_pad_cutters():
     assert _slot_cutter_reach(pad, "slot_1") == (False, {"pad_2"})
     assert _slot_cutter_reach(blind, "slot_1") == (True, set())
     assert _slot_cutter_reach(other, "slot_1") == (False, set())
+
+
+
+@pytest.mark.parametrize("angle", [0, 90])
+def test_blind_slot_from_bottom_ends_inside_a_pad(tmp_path, angle):
+    solid = _slot(_pad(_plate(), x=30.0), 30.0, 20.0, -1, 13, angle=angle)
+    code, scad, macro, q = _scripts(solid)
+    _assert_pad_and_slot(code, q)
+    p = _params(code)
+    assert p["base_t"] == pytest.approx(10.0, abs=0.01)
+    assert p["slot_1_depth"] == pytest.approx(12.0, abs=0.01)
+    assert p["slot_1_angle"] == pytest.approx(float(angle), abs=0.01)
+    for ext, text in (("py", code), ("scad", scad), ("FCMacro", macro)):
+        assert "blind depth from the bottom face, ending inside pad_1" in text
+        path = tmp_path / f"deep_slot.{ext}"
+        path.write_text(text)
+        check_edit(str(path), {"slot_1_depth": 13.0})
+        with pytest.raises(GeometryError, match=r"base_t \+ pad_1_h is 14"):
+            check_edit(str(path), {"slot_1_depth": 14.0})
+        with pytest.raises(GeometryError, match=r"slot_1 must stay inside pad_1"):
+            check_edit(str(path), {"pad_1_x": 48.0})
+        check_edit(str(path), {"slot_1_depth": 6.0, "slot_1_x": 8.0})
+
+
+def test_bottom_slot_crossing_a_pad_edge_above_the_plate_is_refused():
+    solid = _slot(_pad(_plate(), x=30.0), 40.0, 20.0, -1, 13)
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    with pytest.raises(Unsupported):
+        to_cadquery(res.mesh, res.regions, res.tol)

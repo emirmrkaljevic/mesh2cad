@@ -116,7 +116,8 @@ def _inward_bulge(m, faces, point, radius: float):
     return bulge / scale
 
 
-def _as_cap(m, region, tol: float, z0: float, z1: float, owners: dict, full_span: bool = True):
+def _as_cap(m, region, tol: float, z0: float, z1: float, owners: dict, full_span: bool = True,
+            deep_bottom: bool = False):
     """One round end, or None.
 
     ``full_span`` keeps a through slot, which has to meet both faces of the
@@ -146,6 +147,9 @@ def _as_cap(m, region, tol: float, z0: float, z1: float, owners: dict, full_span
     if full_span:
         if not touches_lo or not touches_hi:
             return None
+    elif deep_bottom:
+        if not (touches_lo and zhi > z1 + zeps and zhi - zlo > max(8.0 * tol, 1.0)):
+            return None
     elif touches_lo == touches_hi or zhi - zlo <= max(8.0 * tol, 1.0):
         return None
     src, planes = set(), set()
@@ -172,7 +176,7 @@ def _as_cap(m, region, tol: float, z0: float, z1: float, owners: dict, full_span
     cap["zhi"] = zhi
     if not full_span:
         cap["zlo"] = zlo
-        cap["from"] = 1 if touches_hi else -1
+        cap["from"] = 1 if touches_hi and not deep_bottom else -1
     return cap
 
 
@@ -230,16 +234,17 @@ def _merge_caps(caps: list[dict], tol: float) -> list[dict]:
     return groups
 
 
-def _caps(m, regions, tol: float, z0: float, z1: float, full_span: bool = True) -> list[dict]:
+def _caps(m, regions, tol: float, z0: float, z1: float, full_span: bool = True,
+          deep_bottom: bool = False) -> list[dict]:
     owners = _owners(regions)
     found = []
     for region in regions:
-        cap = _as_cap(m, region, tol, z0, z1, owners, full_span)
+        cap = _as_cap(m, region, tol, z0, z1, owners, full_span, deep_bottom)
         if cap is not None and cap["src"]:
             found.append(cap)
     if len(found) < 2:
         for arc in partial_arc_cylinders(m, regions, tol):
-            cap = _as_cap(m, arc, tol, z0, z1, owners, full_span)
+            cap = _as_cap(m, arc, tol, z0, z1, owners, full_span, deep_bottom)
             if cap is not None:
                 found.append(cap)
     return _merge_caps(found, tol)
@@ -450,7 +455,7 @@ def _take_pairs(pairs) -> list[dict]:
     return chosen
 
 
-def _blind_span(a: dict, b: dict, z0: float, z1: float, tol: float):
+def _blind_span(a: dict, b: dict, z0: float, z1: float, tol: float, deep_bottom: bool = False):
     """``(z_lo, z_hi, opening)`` when both ends open on the same face.
 
     ``opening`` is 1 on the top face and -1 on the bottom face. None when
@@ -477,7 +482,10 @@ def _blind_span(a: dict, b: dict, z0: float, z1: float, tol: float):
     if abs(float(a["zhi"]) - float(b["zhi"])) > slack:
         return None
     inner = max(float(a["zhi"]), float(b["zhi"]))
-    if inner >= z1 - face:
+    if deep_bottom:
+        if inner <= z1 + face:
+            return None
+    elif inner >= z1 - face:
         return None
     return z0, inner, opening
 
@@ -539,14 +547,14 @@ def _blind_floor(m, regions, mid, direction, length, radius, opening, inner_z, t
     return {"regions": [item[0] for item in found], "z": float(z)}
 
 
-def _blind_pairs(m, caps, regions, z0, z1, tol):
+def _blind_pairs(m, caps, regions, z0, z1, tol, deep_bottom=False, top=None):
     """Blind pairs. ``depth`` is measured from the face the slot opens on."""
     gap = max(4.0 * tol, 0.2)
     thick = z1 - z0
     pairs = []
     for i in range(len(caps)):
         for j in range(i + 1, len(caps)):
-            span = _blind_span(caps[i], caps[j], z0, z1, tol)
+            span = _blind_span(caps[i], caps[j], z0, z1, tol, deep_bottom=deep_bottom)
             if span is None:
                 continue
             z_lo, z_hi, opening = span
@@ -569,8 +577,12 @@ def _blind_pairs(m, caps, regions, z0, z1, tol):
             else:
                 depth = float(floor["z"]) - z0
                 span_h = thick
+                if deep_bottom:
+                    span_h = float(top) - z0
             if not gap < depth < span_h - gap:
                 continue
+            if deep_bottom:
+                got["_bottom_in_pad"] = True
             if opening > 0 and z_hi > z1 + max(6.0 * tol, 0.55):
                 # Opens on a face above the plate top, a pad. Resolved later.
                 got["_open_z"] = float(z_hi)
@@ -606,6 +618,29 @@ def find_obround_slots(m, regions, tol: float):
     blind_caps = _caps(m, regions, tol, z0, z1, full_span=False)
     if len(blind_caps) >= 2:
         chosen.extend(_take_pairs(_blind_pairs(m, blind_caps, blind_regions, z0, z1, tol)))
+    # Include walls claimed as through slots: a blind slot into a pad has the same walls.
+    deep_caps = _caps(m, regions, tol, z0, z1, full_span=False, deep_bottom=True)
+    if len(deep_caps) >= 2:
+        blind_walls = {id(r) for pair in chosen if "depth" in pair for r in pair["_walls"]}
+        rest = [r for r in regions if id(r) not in blind_walls]
+        highest = float(m.bounds[1][2])
+        deep = _take_pairs(_blind_pairs(m, deep_caps, rest, z0, z1, tol,
+                                        deep_bottom=True, top=highest))
+        for pair in deep:
+            matches = [
+                i for i, old in enumerate(chosen)
+                if math.hypot(float(pair["x"]) - float(old["x"]), float(pair["y"]) - float(old["y"]))
+                <= max(4.0 * tol, 0.45)
+            ]
+            if not matches:
+                chosen.append(pair)
+                continue
+            # The first pass also sees the walls of this slot, because they
+            # start on the bottom and reach above the plate. A closed floor
+            # means it is a blind slot, not a through slot.
+            i = matches[0]
+            if len(matches) == 1 and "depth" not in chosen[i]:
+                chosen[i] = pair
     if not chosen:
         return [], set(), set()
     exempt: set[int] = set()
@@ -629,6 +664,8 @@ def find_obround_slots(m, regions, tol: float):
         if "depth" in pair:
             item["depth"] = pair["depth"]
             item["from"] = pair["from"]
+        if pair.get("_bottom_in_pad"):
+            item["_bottom_in_pad"] = True
         if "_open_z" in pair:
             item["_open_z"] = pair["_open_z"]
         elif "depth" not in pair:

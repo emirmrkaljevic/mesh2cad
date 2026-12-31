@@ -1101,6 +1101,18 @@ def _assign_pad_slots(feats: dict, slots: list, ztop: float, eps: float) -> None
     pads = feats.get("pads") or []
     for slot in slots:
         open_z = slot.pop("_open_z", None)
+        if slot.pop("_bottom_in_pad", False):
+            floor = None
+            base_t = float(feats["base"]["t"])
+            depth = float(slot["depth"])
+            for index, pad in enumerate(pads, 1):
+                if base_t + eps < depth < base_t + float(pad["h"]) - eps and _slot_inside_pad(slot, pad, 0.0):
+                    slot["stops_in_pad"] = index
+                    floor = index
+                    break
+            if floor is None:
+                raise Unsupported("a blind slot from the bottom face does not end inside one pad")
+            continue
         if open_z is None:
             continue
         for index, pad in enumerate(pads, 1):
@@ -2301,7 +2313,10 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
             face = "top face" if slot.get("from", 1) > 0 else "bottom face"
             if slot.get("from_pad"):
                 face = f"top of pad_{slot['from_pad']}"
-            p(f"{n}_depth", slot["depth"], f"blind depth from the {face}")
+            note = f"blind depth from the {face}"
+            if slot.get("stops_in_pad"):
+                note += f", ending inside pad_{slot['stops_in_pad']}"
+            p(f"{n}_depth", slot["depth"], note)
     return P
 
 
