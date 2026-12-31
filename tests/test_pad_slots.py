@@ -268,3 +268,34 @@ def test_bottom_slot_crossing_a_pad_edge_above_the_plate_is_refused():
     res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
     with pytest.raises(Unsupported):
         to_cadquery(res.mesh, res.regions, res.tol)
+
+
+
+def test_edit_deepens_a_bottom_slot_into_the_pad_above_it(tmp_path):
+    solid = _slot(_pad(_plate(), x=30.0), 30.0, 20.0, -1, 7, angle=30)
+    code, scad, macro, _ = _scripts(solid)
+    assert "blind depth from the bottom face" in code
+    assert "ending inside pad_" not in code
+    for ext, text in (("py", code), ("scad", scad), ("FCMacro", macro)):
+        path = tmp_path / f"shallow_slot.{ext}"
+        path.write_text(text)
+        out = tmp_path / f"deep_slot.{ext}"
+        edit_script(str(path), {"slot_1_depth": 12.0}, output_script=str(out))
+        assert _params(out.read_text())["slot_1_depth"] == pytest.approx(12.0)
+        check_edit(str(path), {"base_t": 5.0})
+        for changes in (
+            {"slot_1_depth": 14.0},
+            {"slot_1_depth": 12.0, "pad_1_h": 2.0},
+            {"slot_1_depth": 12.0, "slot_1_y": 25.0},
+            {"slot_1_depth": 12.0, "slot_1_x": 50.0},
+            {"slot_1_depth": 12.0, "slot_1_len": 28.0, "slot_1_angle": 0.0},
+        ):
+            with pytest.raises(GeometryError, match="breaks through the plate"):
+                check_edit(str(path), changes)
+        with pytest.raises(GeometryError):
+            check_edit(str(out), {"pad_1_x": 50.0})
+        check_edit(str(out), {"slot_1_depth": 5.0, "slot_1_x": 50.0})
+    from mesh2cad.cadquery_code import run_script
+    mesh = run_script((tmp_path / "deep_slot.py").read_text())
+    expected = _slot(_pad(_plate(), x=30.0), 30.0, 20.0, -1, 13, angle=30)
+    assert mesh.volume == pytest.approx(expected.val().Volume(), rel=0.002)
