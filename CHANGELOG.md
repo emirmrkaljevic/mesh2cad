@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.45.0 - 2027-01-01
+
+- Parametric CadQuery, OpenSCAD, and FreeCAD export write counterbores and countersinks that open on the top face of a rectangular pad, on through holes and on blind holes from the pad top, and counterbores that open on the plate bottom under a pad. `mesh2cad edit` checks those counterbores and countersinks against the pad they open on and refuses, with a plain message, an edit that no longer fits it.
+- Plain Z holes drilled up from the bottom face of a plate with rectangular pads are written as `hole_N_depth`, measured from `base_z0`, instead of being refused with "hole does not start at the top face". A hole or an obround slot from the bottom face may also end inside a pad above it. `mesh2cad edit` allows deepening such a hole or slot, or making the plate thinner, when the whole feature lies under that pad and the floor stays short of the pad top.
+- Measured accuracy for these cases is in docs/limits.md.
+- The accuracy gate is unchanged: max deviation at most max(4·tol, 0.1), volume error at most 1%.
+
 ## 0.44.0 - 2026-12-30
 
 - Parametric CadQuery, OpenSCAD, and FreeCAD export write round Z holes and obround slots that open on the top face of a rectangular pad, and hole patterns that go through a pad. Depths from a pad top are measured from that top, so a blind depth is checked against `base_t + pad_N_h`.
