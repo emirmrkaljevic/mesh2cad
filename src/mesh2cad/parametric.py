@@ -1370,6 +1370,22 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
         if not st.outward:
             h = dict(x=st.x, y=st.y, axis="Z")
             stepped = _plain_or_counterbore(g, zmin, ztop, eps)
+            if not stepped and feats.get("pads") and len(g) == 2 and all(
+                    s.kind == "cylinder" for s in g):
+                pad_cbore = _pad_top_under(feats, hole_xy=(st.x, st.y), radius=float(g[1].ra),
+                                           z=float(g[1].zb), ztop=ztop, eps=eps)
+                if pad_cbore is not None:
+                    pad_top = ztop + float(feats["pads"][pad_cbore - 1]["h"])
+                    stepped = _plain_or_counterbore(g, zmin, pad_top, eps)
+                    if stepped and stepped.get("from") == 1 and "cbore_d" in stepped:
+                        h["through_pad"] = pad_cbore
+                        for seg in g:
+                            if getattr(seg, "fillets", None):
+                                raise Unsupported("a counterbore on a pad top with a fillet is not supported yet")
+                        if stepped["cbore_depth"] >= pad_top - zmin - eps:
+                            raise Unsupported("hole profile is not a plain, counterbored or countersunk hole")
+                    else:
+                        stepped = None
             if stepped and "cbore_d" in stepped:
                 h["d"] = stepped["d"]
                 h["cbore_d"] = stepped["cbore_d"]
@@ -2280,7 +2296,10 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
             if "cbore_d" in d:
                 face = "top face" if d.get("from", 1) > 0 else "bottom face"
                 p(f"{n}_cbore_d", d["cbore_d"], "counterbore diameter")
-                p(f"{n}_cbore_depth", d["cbore_depth"], f"counterbore depth from the {face}")
+                if d.get("from", 1) > 0 and d.get("through_pad"):
+                    p(f"{n}_cbore_depth", d["cbore_depth"], f"counterbore depth from top of pad_{d['through_pad']}")
+                else:
+                    p(f"{n}_cbore_depth", d["cbore_depth"], f"counterbore depth from the {face}")
         else:
             p(f"{n}_d", d["d"], f"diameter (axis {ax})")
             for coord in "xyz":

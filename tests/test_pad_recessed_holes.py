@@ -1,0 +1,91 @@
+"""Counterbores and countersinks that open on the top of a rectangular pad."""
+import re
+
+import pytest
+
+pytest.importorskip("cadquery")
+import cadquery as cq  # noqa: E402
+
+from mesh2cad.cadquery_code import run_script, to_cadquery  # noqa: E402
+from mesh2cad.convert import convert_mesh  # noqa: E402
+from mesh2cad.freecad_code import to_freecad  # noqa: E402
+from mesh2cad.openscad_code import to_openscad  # noqa: E402
+from parts import to_mesh  # noqa: E402
+
+
+def _params(code):
+    return {k: float(v) for k, v in re.findall(r"^(\w+)\s*=\s*([-\d.]+)", code, re.M)}
+
+
+def _plate(pad_h=4.0):
+    plate = cq.Workplane("XY").box(60, 40, 10, centered=(False, False, False))
+    return plate.union(cq.Workplane("XY", origin=(30.0, 20.0, 10)).rect(24, 16).extrude(pad_h))
+
+
+def _cyl(solid, x, y, z0, z1, d):
+    return solid.cut(cq.Workplane("XY", origin=(x, y, z0)).circle(d / 2).extrude(z1 - z0))
+
+
+def _cbore(solid, x=30.0, y=20.0, depth=3.0, top=14.0):
+    solid = _cyl(solid, x, y, -1, top + 1, 4.0)
+    return _cyl(solid, x, y, top - depth, top + 1, 7.0)
+
+
+def _scripts(solid):
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    code, q = to_cadquery(res.mesh, res.regions, res.tol)
+    scad = to_openscad(res.mesh, res.regions, res.tol)[0]
+    macro = to_freecad(res.mesh, res.regions, res.tol)[0]
+    return code, scad, macro, q
+
+
+@pytest.mark.parametrize("depth", [3.0, 7.0])
+def test_counterbore_on_a_pad_top(depth):
+    # The pad is 4 mm tall: 3 mm stops in the pad, 7 mm goes into the plate.
+    solid = _cbore(_plate(), depth=depth)
+    code, scad, macro, q = _scripts(solid)
+    for text in (code, scad, macro):
+        p = _params(text)
+        assert p["pad_1_h"] == pytest.approx(4.0, abs=0.01)
+        assert p["hole_1_d"] == pytest.approx(4.0, abs=0.01)
+        assert p["hole_1_cbore_d"] == pytest.approx(7.0, abs=0.01)
+        assert p["hole_1_cbore_depth"] == pytest.approx(depth, abs=0.01)
+        assert "counterbore depth from top of pad_1" in text
+        assert "top + pad_1_h - hole_1_cbore_depth" in text
+        assert "base_t + pad_1_h + 2" in text
+    assert q is not None and q["max_deviation"] < 0.05
+    rebuilt = run_script(code)
+    assert rebuilt.volume == pytest.approx(solid.val().Volume(), rel=0.002)
+
+
+def test_counterbores_on_a_pad_and_on_the_plate_beside_it():
+    solid = _plate()
+    for x in (25.0, 35.0):
+        solid = _cbore(solid, x=x)
+    solid = _cyl(solid, 52.0, 8.0, -1, 11, 4.0)
+    solid = _cyl(solid, 52.0, 8.0, 8.0, 11, 7.0)
+    code, _, _, q = _scripts(solid)
+    p = _params(code)
+    assert code.count("top + pad_1_h - hole_") == 2
+    assert code.count("counterbore depth from the top face") == 1
+    for i in (1, 2, 3):
+        if abs(p[f"hole_{i}_x"] - 52.0) < 0.1:
+            assert f"origin=(hole_{i}_x, hole_{i}_y, top - hole_{i}_cbore_depth)" in code
+    assert q is not None and q["max_deviation"] < 0.05
+
+
+def test_counterbores_on_pads_of_different_heights():
+    solid = _plate().union(cq.Workplane("XY", origin=(51.0, 20.0, 10)).rect(12, 12).extrude(7))
+    solid = _cbore(solid, x=30.0)
+    solid = _cbore(solid, x=51.0, depth=5.0, top=17.0)
+    code, _, _, q = _scripts(solid)
+    p = _params(code)
+    for i in (1, 2):
+        if abs(p[f"hole_{i}_x"] - 51.0) < 0.1:
+            pad = 1 if abs(p["pad_1_x"] - 51.0) < 0.1 else 2
+            assert p[f"hole_{i}_cbore_depth"] == pytest.approx(5.0, abs=0.01)
+        else:
+            pad = 1 if abs(p["pad_1_x"] - 30.0) < 0.1 else 2
+            assert p[f"hole_{i}_cbore_depth"] == pytest.approx(3.0, abs=0.01)
+        assert f"top + pad_{pad}_h - hole_{i}_cbore_depth" in code
+    assert q is not None and q["max_deviation"] < 0.05
