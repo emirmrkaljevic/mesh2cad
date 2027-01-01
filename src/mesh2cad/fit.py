@@ -1,9 +1,39 @@
 """Primitive fitting: planes, cylinders, spheres, and cones."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import copy
+import functools
+import hashlib
+from dataclasses import dataclass, field, fields
 
 import numpy as np
+
+
+def _remember(fn, size=4096):
+    """Keep the last answers of a refinement ``fn(surface, pts)``.
+
+    ``convert_mesh`` segments a mesh with up to three tolerances, and about two
+    thirds of the refinements then start from the same surface and the same
+    points again. Each caller gets a surface of its own.
+    """
+    known = {}
+
+    @functools.wraps(fn)
+    def wrapper(surface, pts):
+        h = hashlib.blake2b(np.ascontiguousarray(pts, float), digest_size=16)
+        for f in fields(surface):
+            if f.init:
+                h.update(np.asarray(getattr(surface, f.name), float).tobytes())
+        key = h.digest()
+        if key not in known:
+            if len(known) >= size:
+                known.pop(next(iter(known)), None)
+            got = fn(surface, pts)
+            known[key] = None if got is surface else copy.copy(got)
+            return got
+        got = known[key]
+        return surface if got is None else copy.copy(got)
+    return wrapper
 
 
 @dataclass
@@ -270,6 +300,7 @@ def snap_tangent_cylinder(cyl: Cylinder, planes, tol: float, pts=None) -> Cylind
     return Cylinder(axis, origin, radius)
 
 
+@_remember
 def refine_cylinder(cyl: Cylinder, pts) -> Cylinder:
     """Nonlinear least-squares refinement of a cylinder on points."""
     from scipy.optimize import least_squares
@@ -364,6 +395,7 @@ def fit_sphere(pts, normals=None) -> Sphere | None:
     return Sphere(np.asarray(best[1], float), float(best[2]))
 
 
+@_remember
 def refine_sphere(sph: Sphere, pts) -> Sphere:
     """Nonlinear least-squares refinement of a sphere on points."""
     from scipy.optimize import least_squares
@@ -456,6 +488,7 @@ def fit_cone(pts, normals) -> Cone | None:
     return Cone(apex, axis, alpha)
 
 
+@_remember
 def refine_cone(cone: Cone, pts) -> Cone:
     from scipy.optimize import least_squares
     pts = np.asarray(pts, float)

@@ -27,6 +27,8 @@ jobs:
               tests/test_fillets.py
               tests/test_coarse.py
               tests/test_seams.py
+              tests/test_repeated_work.py
+              tests/test_utf8_output.py
               tests/test_io_cli.py
               tests/test_slots.py
               tests/test_blind_slots.py
