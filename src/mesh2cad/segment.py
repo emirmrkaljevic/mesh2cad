@@ -3254,8 +3254,9 @@ def _dissolve_boundary_specks(m, regs, tol):
     through the fillet. That nick is its own loop and the plane cannot be
     trimmed to one circle.
     """
-    from .brep import _loops
+    from .brep import _edge_faces, _loops
     regs = [r for r in regs if len(r.faces)]
+    adj = _edge_faces(m)
     for _ in range(4):
         label = -np.ones(len(m.faces), int)
         for i, reg in enumerate(regs):
@@ -3265,7 +3266,7 @@ def _dissolve_boundary_specks(m, regs, tol):
         for i, reg in enumerate(regs):
             if not isinstance(reg.surface, Plane) or not len(reg.faces):
                 continue
-            loops = _loops(m, label, i)
+            loops = _loops(m, label, i, adj)
             if not loops:
                 continue
             give = {}

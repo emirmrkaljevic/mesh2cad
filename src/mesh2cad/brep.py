@@ -319,17 +319,25 @@ def _intersect3(planes):
     return np.linalg.solve(N, D)
 
 
-def _loops(m, label, rid):
-    """Directed boundary edges of region rid chained into loops of (a, b, nbr)."""
+def _edge_faces(m):
+    """The two faces at every shared edge, under (lower vertex, higher vertex)."""
+    edges = np.sort(m.face_adjacency_edges, axis=1).tolist()
+    return dict(zip(map(tuple, edges), m.face_adjacency.tolist()))
+
+
+def _loops(m, label, rid, adj=None):
+    """Directed boundary edges of region rid chained into loops of (a, b, nbr).
+
+    ``adj`` is ``_edge_faces(m)``. Pass it when asking for many regions of one
+    mesh, it takes far longer to build than the loops of a region.
+    """
     faces = np.where(label == rid)[0]
-    adj = {}
-    for (fa, fb), (ea, eb) in zip(m.face_adjacency, m.face_adjacency_edges):
-        adj[(min(ea, eb), max(ea, eb))] = (fa, fb)
+    if adj is None:
+        adj = _edge_faces(m)
     nxt = {}
-    for f in faces:
-        tri = m.faces[f]
+    for f, tri in zip(faces.tolist(), m.faces[faces].tolist()):
         for k in range(3):
-            a, b = int(tri[k]), int(tri[(k + 1) % 3])
+            a, b = tri[k], tri[(k + 1) % 3]
             fa, fb = adj.get((min(a, b), max(a, b)), (f, f))
             other = fb if fa == f else fa
             if label[other] != rid:
@@ -1536,8 +1544,9 @@ def build_planar(m: trimesh.Trimesh, regions: list[Region], tol: float):
         c = cyl.point + cyl.axis * ((plane.d - n @ cyl.point) / (n @ cyl.axis))
         return c, n
 
+    adj = _edge_faces(m)
     for rid, r in enumerate(regions):
-        loops = _loops(m, label, rid)
+        loops = _loops(m, label, rid, adj)
         if not loops:
             return None
         if isinstance(r.surface, Cylinder):
