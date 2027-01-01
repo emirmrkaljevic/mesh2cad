@@ -623,6 +623,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_hole_boss_overlaps(script, scalars)
         _check_side_hole_boss_overlaps(script, scalars)
         _check_pad_overlaps(script, scalars)
+        _check_pad_recessed_holes(script, scalars)
         _check_pad_blind_holes(script, scalars)
         _check_pad_blind_slots(script, scalars)
         _check_slots_moved_into_pads(script, scalars)
@@ -1253,6 +1254,18 @@ def _note_end(note: str) -> str | None:
     return matched.group(1) if matched else None
 
 
+def _hole_recess_pad(notes: dict[str, str], idx: str) -> str | None:
+    """Pad whose top a counterbore or a countersink opens on, if any."""
+    for suffix, pattern in (
+        ("cbore_depth", r"counterbore depth from top of (pad_\d+)"),
+        ("csk_d", r"countersink diameter on top of (pad_\d+)"),
+    ):
+        found = re.search(pattern, notes.get(f"hole_{idx}_{suffix}", ""))
+        if found:
+            return found.group(1)
+    return None
+
+
 def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
     """A counterbore must stop short of a blind hole floor and the far wall."""
     notes = script.notes()
@@ -1288,6 +1301,10 @@ def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
         elif (axis_span := _hole_axis_span(script, scalars, idx, notes)) is not None:
             # Combined extrusions have no base_t or extrude_len.
             span, span_key = axis_span
+        pad = _hole_recess_pad(notes, idx)
+        if span is not None and span_key == "base_t" and pad and f"{pad}_h" in scalars:
+            span += float(scalars[f"{pad}_h"])
+            span_key = f"base_t + {pad}_h"
         if span is not None:
             if float(value) >= span - 1e-9:
                 raise GeometryError(
@@ -1364,6 +1381,10 @@ def _check_csk_depth(script: Script, scalars: dict[str, float]) -> None:
         elif (axis_span := _hole_axis_span(script, scalars, idx, notes)) is not None:
             # Combined extrusions have no base_t or extrude_len.
             span, span_key = axis_span
+        pad = _hole_recess_pad(notes, idx)
+        if span is not None and span_key == "base_t" and pad and f"{pad}_h" in scalars:
+            span += float(scalars[f"{pad}_h"])
+            span_key = f"base_t + {pad}_h"
         if span is not None:
             if csk_depth >= span - 1e-9:
                 raise GeometryError(
@@ -2882,6 +2903,36 @@ def _check_pad_blind_holes(script: Script, scalars: dict[str, float]) -> None:
             raise GeometryError(
                 f"hole_{idx}_d is a blind hole from the top of {prefix} "
                 f"and must stay inside {prefix}"
+            )
+
+
+def _check_pad_recessed_holes(script: Script, scalars: dict[str, float]) -> None:
+    """Keep a counterbore or countersink measured from a pad top inside that pad.
+
+    Off the pad, the recess cutter is above the plate and removes nothing
+    there; the countersink would be cut through empty space.
+    """
+    pads = {pad[0]: pad for pad in _pads(scalars)}
+    if not pads:
+        return
+    notes = script.notes()
+    for name, value in scalars.items():
+        matched = _HOLE_D.fullmatch(name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        pad = _hole_recess_pad(notes, idx)
+        if pad is None or pad not in pads:
+            continue
+        if f"hole_{idx}_x" not in scalars or f"hole_{idx}_y" not in scalars:
+            continue
+        owner, radius = _hole_mouth_radius(idx, float(value), scalars, notes)
+        _p, px, py, half_w, half_l = pads[pad]
+        dx = abs(float(scalars[f"hole_{idx}_x"]) - px) + radius
+        dy = abs(float(scalars[f"hole_{idx}_y"]) - py) + radius
+        if dx > half_w + 1e-6 or dy > half_l + 1e-6:
+            raise GeometryError(
+                f"{owner} opens on the top of {pad} and must stay inside {pad}"
             )
 
 

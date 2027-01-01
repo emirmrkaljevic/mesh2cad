@@ -132,3 +132,46 @@ def test_countersink_that_crosses_the_pad_edge_is_refused():
     res = convert_mesh(to_mesh(_csk(_plate(), y=24.0)), tol=0.01, with_report=False)
     with pytest.raises(Unsupported):
         to_cadquery(res.mesh, res.regions, res.tol)
+
+
+@pytest.mark.parametrize("kind", ["counterbore", "countersink"])
+def test_edit_recess_on_a_pad_top(tmp_path, kind):
+    from mesh2cad.params import GeometryError, check_edit
+
+    solid = _cbore(_plate()) if kind == "counterbore" else _csk(_plate())
+    code, scad, macro, _ = _scripts(solid)
+    for ext, text in (("py", code), ("scad", scad), ("FCMacro", macro)):
+        path = str(tmp_path / f"pad.{ext}")
+        with open(path, "w") as f:
+            f.write(text)
+        check_edit(path, {"hole_1_x": 32.0, "pad_1_h": 5.0})
+        owner = "hole_1_cbore_d" if kind == "counterbore" else "hole_1_csk_d"
+        # Move the hole, and then the pad, so the recess ends up off the pad.
+        for changes in ({"hole_1_y": 5.0}, {"pad_1_x": 10.0, "pad_1_w": 18.0}):
+            with pytest.raises(GeometryError, match=rf"{owner} opens on the top of pad_1"):
+                check_edit(path, changes)
+        with pytest.raises(GeometryError, match=rf"{owner} overlaps pad_1"):
+            check_edit(path, {"hole_1_y": 25.0})
+        if kind == "counterbore":
+            # 12 mm is more than the plate alone and less than plate plus pad.
+            check_edit(path, {"hole_1_cbore_depth": 12.0})
+            for changes in ({"hole_1_cbore_depth": 14.0},
+                            {"hole_1_cbore_depth": 12.0, "pad_1_h": 2.0}):
+                with pytest.raises(GeometryError, match=r"breaks through the part \(base_t \+ pad_1_h"):
+                    check_edit(path, changes)
+        else:
+            # At 30 degrees a Ø4 to Ø10 countersink is 11.2 mm deep; at 25, 13.5 mm.
+            check_edit(path, {"hole_1_csk_angle": 30.0})
+            with pytest.raises(GeometryError, match=r"break through the part \(base_t \+ pad_1_h"):
+                check_edit(path, {"hole_1_csk_angle": 20.0})
+            with pytest.raises(GeometryError, match=r"break through the part \(base_t \+ pad_1_h"):
+                check_edit(path, {"hole_1_csk_angle": 30.0, "pad_1_h": 1.0})
+
+
+def test_edit_rebuilds_a_deeper_pad_counterbore():
+    solid = _cbore(_plate(), depth=3.0)
+    code, _, _, _ = _scripts(solid)
+    edited, count = re.subn(r"^(hole_1_cbore_depth\s*=\s*)[-\d.]+", r"\g<1>12.0", code, flags=re.M)
+    assert count == 1
+    expected = _cbore(_plate(), depth=12.0)
+    assert run_script(edited).volume == pytest.approx(expected.val().Volume(), rel=0.002)
