@@ -2162,10 +2162,8 @@ def _sharp_count(m, faces, sharp):
     inside = np.zeros(len(m.faces), bool)
     inside[faces] = True
     n = 0
-    for a, b in m.face_adjacency:
-        a, b = int(a), int(b)
-        if not inside[a] or not inside[b]:
-            continue
+    pairs = m.face_adjacency
+    for a, b in pairs[inside[pairs].all(axis=1)].tolist():
         key = (a, b) if a < b else (b, a)
         if key in sharp:
             n += 1
