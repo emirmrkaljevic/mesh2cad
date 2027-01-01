@@ -485,8 +485,10 @@ def _cuts(feats: dict) -> list[str]:
                     f"  cylinder(h={n}_cbore_depth + 1, d={n}_cbore_d);"
                 )
         if "csk_d" in d:
+            csk_pad = d.get("from_pad") or d.get("through_pad")
+            mouth = f"top + pad_{csk_pad}_h" if csk_pad else "top"
             cuts.append(
-                f"translate([{n}_x, {n}_y, top - {n}_csk_h])\n"
+                f"translate([{n}_x, {n}_y, {mouth} - {n}_csk_h])\n"
                 f"  cylinder(h={n}_csk_h + 1, r1={n}_d / 2,\n"
                 f"           r2={n}_csk_d / 2 + tan({n}_csk_angle / 2));"
             )

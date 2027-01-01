@@ -451,13 +451,15 @@ def _render_box(feats: dict, tol: float, source: str | None) -> str:
                 f"App.Vector({n}_x, {n}_y, base_z0 - 1), App.Vector(0, 0, 1)))"
             )
         if "csk_d" in d:
+            csk_pad = d.get("from_pad") or d.get("through_pad")
+            mouth = f"top + pad_{csk_pad}_h" if csk_pad else "top"
             body.append(
                 f"_h = ({n}_csk_d - {n}_d) / 2 / math.tan(math.radians({n}_csk_angle / 2))"
             )
             body.append(
                 f"result = result.cut(Part.makeCone({n}_d / 2, "
                 f"{n}_csk_d / 2 + math.tan(math.radians({n}_csk_angle / 2)), "
-                f"_h + 1, App.Vector({n}_x, {n}_y, top - _h), App.Vector(0, 0, 1)))"
+                f"_h + 1, App.Vector({n}_x, {n}_y, {mouth} - _h), App.Vector(0, 0, 1)))"
             )
         if "cbore_d" in d:
             if d.get("from", 1) > 0:

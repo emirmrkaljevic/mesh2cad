@@ -1,4 +1,5 @@
 """Counterbores and countersinks that open on the top of a rectangular pad."""
+import math
 import re
 
 import pytest
@@ -89,3 +90,45 @@ def test_counterbores_on_pads_of_different_heights():
             assert p[f"hole_{i}_cbore_depth"] == pytest.approx(3.0, abs=0.01)
         assert f"top + pad_{pad}_h - hole_{i}_cbore_depth" in code
     assert q is not None and q["max_deviation"] < 0.05
+
+
+def _csk(solid, x=30.0, y=20.0, floor=None, angle=90.0, d=4.0, outer=10.0):
+    slope = math.tan(math.radians(angle / 2.0))
+    height = (outer - d) / 2.0 / slope
+    solid = _cyl(solid, x, y, -1 if floor is None else floor, 15.0, d)
+    cone = cq.Solid.makeCone(d / 2.0, outer / 2.0 + slope, height + 1.0,
+                             cq.Vector(x, y, 14.0 - height), cq.Vector(0, 0, 1))
+    return solid.cut(cq.Workplane().add(cone))
+
+
+@pytest.mark.parametrize("floor,angle", [(None, 90.0), (None, 120.0), (6.0, 90.0)])
+def test_countersink_on_a_pad_top(floor, angle):
+    solid = _csk(_plate(), floor=floor, angle=angle)
+    code, scad, macro, q = _scripts(solid)
+    assert "cq.Vector(hole_1_x, hole_1_y, top + pad_1_h - _h)" in code
+    assert "translate([hole_1_x, hole_1_y, top + pad_1_h - hole_1_csk_h])" in scad
+    assert "App.Vector(hole_1_x, hole_1_y, top + pad_1_h - _h)" in macro
+    for text in (code, scad, macro):
+        p = _params(text)
+        assert p["hole_1_d"] == pytest.approx(4.0, abs=0.01)
+        assert p["hole_1_csk_d"] == pytest.approx(10.0, abs=0.02)
+        assert p["hole_1_csk_angle"] == pytest.approx(angle, abs=0.1)
+        assert "countersink diameter on top of pad_1" in text
+        if floor is None:
+            assert "hole_1_depth" not in p
+            assert "base_t + pad_1_h + 2" in text
+        else:
+            assert p["hole_1_depth"] == pytest.approx(14.0 - floor, abs=0.01)
+            assert "top + pad_1_h - hole_1_depth" in text
+    assert q is not None and q["max_deviation"] < 0.05
+    rebuilt = run_script(code)
+    assert rebuilt.volume == pytest.approx(solid.val().Volume(), rel=0.002)
+
+
+def test_countersink_that_crosses_the_pad_edge_is_refused():
+    from mesh2cad.parametric import Unsupported
+
+    # The Ø4 hole fits in the pad (y 12..28); the Ø10 countersink does not.
+    res = convert_mesh(to_mesh(_csk(_plate(), y=24.0)), tol=0.01, with_report=False)
+    with pytest.raises(Unsupported):
+        to_cadquery(res.mesh, res.regions, res.tol)

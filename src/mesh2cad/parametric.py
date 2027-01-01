@@ -1412,6 +1412,25 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
                 if len(g) == 1 and abs(c.za - zmin) <= eps:
                     h["_exit_z"] = float(c.zb)
                     h["_exit_r"] = float(c.ra)
+                elif "csk_d" in h:
+                    # A countersink drilled down from the top of a pad. Its
+                    # wide circle, not only the hole, has to lie inside the pad.
+                    k = g[1]
+                    pad_index = _pad_top_under(feats, hole_xy=(st.x, st.y), radius=float(k.rb),
+                                               z=float(k.zb), ztop=ztop, eps=eps)
+                    if pad_index is None or abs(c.zb - k.za) > eps:
+                        raise Unsupported("hole does not start at the top face")
+                    if c.fillets or k.fillets:
+                        raise Unsupported("a countersink on a pad top with a fillet is not supported yet")
+                    pad_top = ztop + float(feats["pads"][pad_index - 1]["h"])
+                    if abs(c.za - zmin) <= eps:
+                        h["through_pad"] = pad_index
+                    elif c.za > zmin + eps:
+                        h["depth"] = pad_top - c.za
+                        h["from"] = 1
+                        h["from_pad"] = pad_index
+                    else:
+                        raise Unsupported("hole does not start at the top face")
                 else:
                     pad_index = _pad_top_under(feats, hole_xy=(st.x, st.y), radius=float(c.ra),
                                                z=float(top_of_hole), ztop=ztop, eps=eps)
@@ -2291,7 +2310,9 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
             if "rim_lo" in d:
                 p(f"{n}_bot_rim_r", d["rim_lo"], "round on the bottom rim")
             if "csk_d" in d:
-                p(f"{n}_csk_d", d["csk_d"], "countersink diameter")
+                csk_pad = d.get("from_pad") or d.get("through_pad")
+                csk_note = f"countersink diameter on top of pad_{csk_pad}" if csk_pad else "countersink diameter"
+                p(f"{n}_csk_d", d["csk_d"], csk_note)
                 p(f"{n}_csk_angle", d["csk_angle"], "countersink angle")
             if "cbore_d" in d:
                 face = "top face" if d.get("from", 1) > 0 else "bottom face"
