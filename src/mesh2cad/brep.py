@@ -32,7 +32,7 @@ from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 
 from .fit import Cone, Cylinder, Plane, Sphere, Torus
-from .segment import Region, _analytic_mesh
+from .segment import Region, _analytic_mesh, reads_mesh
 
 
 def _curved_normal(surface, pts):
@@ -1507,6 +1507,7 @@ def _try_rounded_box(regions, tol):
         return None
 
 
+@reads_mesh
 def build_planar(m: trimesh.Trimesh, regions: list[Region], tol: float):
     """Exact B-rep: plane polygons, cylindrical walls, spherical caps/zones.
     Returns None when the topology can't be resolved (caller falls back)."""

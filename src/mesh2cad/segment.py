@@ -1,6 +1,7 @@
 """Region segmentation by normal-coherent region growing + primitive fits."""
 from __future__ import annotations
 
+import functools
 import math
 from collections import deque
 from dataclasses import dataclass
@@ -49,6 +50,23 @@ def _analytic_mesh(m: trimesh.Trimesh) -> bool:
     return float(np.sort(hist)[-8:].sum()) / total >= 0.75
 
 
+def reads_mesh(fn):
+    """Check the cache of the mesh once per call of ``fn``, not at every access.
+
+    trimesh verifies a hash before it hands out any cached property, and an
+    indexed read such as ``m.vertices[i]`` makes it hash the whole array again.
+    In a loop over the faces of a big mesh that costs far more than the work.
+    Only for functions that never change the mesh ``m``, their first argument.
+    """
+    @functools.wraps(fn)
+    def wrapper(m, *args, **kwargs):
+        m._cache.verify()
+        with m._cache:
+            return fn(m, *args, **kwargs)
+    return wrapper
+
+
+@reads_mesh
 def segment(m: trimesh.Trimesh, tol: float, angle_deg: float = 20.0,
             min_area_frac: float = 0.002, cylinders: bool = True,
             spheres: bool = True, cones: bool = True) -> list[Region]:
