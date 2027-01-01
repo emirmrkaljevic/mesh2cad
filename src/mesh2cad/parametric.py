@@ -1384,6 +1384,17 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
                                 raise Unsupported("a counterbore on a pad top with a fillet is not supported yet")
                         if stepped["cbore_depth"] >= pad_top - zmin - eps:
                             raise Unsupported("hole profile is not a plain, counterbored or countersunk hole")
+                    elif stepped and stepped.get("from") == -1 and "cbore_d" in stepped:
+                        # Counterbore from the bottom face; the narrow hole
+                        # leaves through the pad top above it.
+                        h["through_pad"] = pad_cbore
+                        if any(seg.fillets for seg in g):
+                            raise Unsupported("a counterbore through a pad with a fillet is not supported yet")
+                        wide = stepped["cbore_d"] / 2.0
+                        if zmin + stepped["cbore_depth"] > ztop + eps and _pad_top_under(
+                                feats, hole_xy=(st.x, st.y), radius=float(wide),
+                                z=pad_top, ztop=ztop, eps=eps) != pad_cbore:
+                            raise Unsupported("a counterbore from the bottom face is wider than the room in the pad it reaches")
                     else:
                         stepped = None
             if stepped and "cbore_d" in stepped:
@@ -2319,6 +2330,9 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
                 p(f"{n}_cbore_d", d["cbore_d"], "counterbore diameter")
                 if d.get("from", 1) > 0 and d.get("through_pad"):
                     p(f"{n}_cbore_depth", d["cbore_depth"], f"counterbore depth from top of pad_{d['through_pad']}")
+                elif d.get("through_pad"):
+                    p(f"{n}_cbore_depth", d["cbore_depth"],
+                      f"counterbore depth from the bottom face, through pad_{d['through_pad']}")
                 else:
                     p(f"{n}_cbore_depth", d["cbore_depth"], f"counterbore depth from the {face}")
         else:

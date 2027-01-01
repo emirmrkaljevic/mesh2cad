@@ -1301,7 +1301,7 @@ def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
         elif (axis_span := _hole_axis_span(script, scalars, idx, notes)) is not None:
             # Combined extrusions have no base_t or extrude_len.
             span, span_key = axis_span
-        pad = _hole_recess_pad(notes, idx)
+        pad = _hole_recess_pad(notes, idx) or _bottom_cbore_pad(notes, idx)
         if span is not None and span_key == "base_t" and pad and f"{pad}_h" in scalars:
             span += float(scalars[f"{pad}_h"])
             span_key = f"base_t + {pad}_h"
@@ -2830,6 +2830,10 @@ def _check_pad_overlaps(script: Script, scalars: dict[str, float]) -> None:
         if f"hole_{idx}_depth" in scalars and "bottom face" in notes.get(f"hole_{idx}_depth", ""):
             continue
         owner, radius = _hole_mouth_radius(idx, float(value), scalars, notes)
+        if (_bottom_cbore_pad(notes, idx) and "base_t" in scalars
+                and float(scalars.get(f"hole_{idx}_cbore_depth", 0.0)) <= float(scalars["base_t"]) + 1e-6):
+            # A counterbore that stops inside the plate does not meet the pad.
+            owner, radius = f"hole_{idx}_d", float(value) / 2.0
         disks.append((owner, float(scalars[f"hole_{idx}_x"]), float(scalars[f"hole_{idx}_y"]), radius))
     for name in scalars:
         for regex, kind in ((_ROW_N, "row"), (_GRID_NX, "grid"), (_CIRCLE_N, "circle")):
@@ -2906,6 +2910,13 @@ def _check_pad_blind_holes(script: Script, scalars: dict[str, float]) -> None:
             )
 
 
+def _bottom_cbore_pad(notes: dict[str, str], idx: str) -> str | None:
+    """Pad over a through hole whose counterbore opens on the plate bottom."""
+    found = re.search(r"counterbore depth from the bottom face, through (pad_\d+)",
+                      notes.get(f"hole_{idx}_cbore_depth", ""))
+    return found.group(1) if found else None
+
+
 def _check_pad_recessed_holes(script: Script, scalars: dict[str, float]) -> None:
     """Keep a counterbore or countersink measured from a pad top inside that pad.
 
@@ -2922,6 +2933,25 @@ def _check_pad_recessed_holes(script: Script, scalars: dict[str, float]) -> None
             continue
         idx = matched.group(1)
         pad = _hole_recess_pad(notes, idx)
+        bottom_pad = _bottom_cbore_pad(notes, idx)
+        if bottom_pad is not None and bottom_pad in pads:
+            if f"hole_{idx}_x" not in scalars or f"hole_{idx}_y" not in scalars:
+                continue
+            owner, radius = f"hole_{idx}_d", float(value) / 2.0
+            reach = float(scalars.get(f"hole_{idx}_cbore_depth", 0.0))
+            if "base_t" in scalars and reach > float(scalars["base_t"]) + 1e-6:
+                wider = float(scalars.get(f"hole_{idx}_cbore_d", value)) / 2.0
+                if wider > radius:
+                    owner, radius = f"hole_{idx}_cbore_d", wider
+            _p, px, py, half_w, half_l = pads[bottom_pad]
+            dx = abs(float(scalars[f"hole_{idx}_x"]) - px) + radius
+            dy = abs(float(scalars[f"hole_{idx}_y"]) - py) + radius
+            if dx > half_w + 1e-6 or dy > half_l + 1e-6:
+                raise GeometryError(
+                    f"{owner} is part of a counterbored hole from the bottom face "
+                    f"and must stay inside {bottom_pad}"
+                )
+            continue
         if pad is None or pad not in pads:
             continue
         if f"hole_{idx}_x" not in scalars or f"hole_{idx}_y" not in scalars:
@@ -3089,6 +3119,9 @@ def _check_holes_moved_into_pads(script: Script, scalars: dict[str, float]) -> N
         if not known:
             continue
         _owner, radius = _hole_mouth_radius(idx, float(value), scalars, notes)
+        if (_bottom_cbore_pad(notes, idx) and "base_t" in scalars
+                and float(scalars.get(f"{prefix}_cbore_depth", 0.0)) <= float(scalars["base_t"]) + 1e-6):
+            radius = float(value) / 2.0
         x, y = float(scalars[f"{prefix}_x"]), float(scalars[f"{prefix}_y"])
         for owner, px, py, half_w, half_l in pads:
             if owner == above:

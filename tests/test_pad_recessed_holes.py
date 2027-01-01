@@ -175,3 +175,42 @@ def test_edit_rebuilds_a_deeper_pad_counterbore():
     assert count == 1
     expected = _cbore(_plate(), depth=12.0)
     assert run_script(edited).volume == pytest.approx(expected.val().Volume(), rel=0.002)
+
+
+@pytest.mark.parametrize("depth,outer", [(3.0, 7.0), (12.0, 7.0), (3.0, 20.0)])
+def test_counterbore_from_bottom_through_a_pad(tmp_path, depth, outer):
+    from mesh2cad.params import GeometryError, check_edit
+
+    solid = _cyl(_plate(), 30.0, 20.0, -1, 15, 4.0)
+    solid = _cyl(solid, 30.0, 20.0, -1, depth, outer)
+    code, scad, macro, q = _scripts(solid)
+    assert q is not None and q["max_deviation"] < 0.05
+    assert run_script(code).volume == pytest.approx(solid.val().Volume(), rel=0.002)
+    for ext, text in (("py", code), ("scad", scad), ("FCMacro", macro)):
+        p = _params(text)
+        assert p["hole_1_cbore_depth"] == pytest.approx(depth, abs=0.01)
+        assert p["hole_1_cbore_d"] == pytest.approx(outer, abs=0.01)
+        assert "counterbore depth from the bottom face, through pad_1" in text
+        assert "base_t + pad_1_h + 2" in text
+        path = tmp_path / f"bottom.{ext}"
+        path.write_text(text)
+        check_edit(str(path), {"pad_1_h": 5.0})
+        check_edit(str(path), {"hole_1_x": 31.0})
+        with pytest.raises(GeometryError, match=r"must stay inside pad_1"):
+            check_edit(str(path), {"hole_1_x": 49.0})
+        with pytest.raises(GeometryError, match=r"breaks through the part \(base_t \+ pad_1_h"):
+            check_edit(str(path), {"hole_1_cbore_depth": 14.0, "hole_1_cbore_d": 7.0})
+        if outer > 16.0:
+            with pytest.raises(GeometryError, match=r"hole_1_cbore_d overlaps pad_1"):
+                check_edit(str(path), {"hole_1_cbore_depth": 12.0})
+        else:
+            check_edit(str(path), {"hole_1_cbore_depth": 13.0})
+    if outer > 16.0:
+        # The same wide counterbore cannot reach into the narrow pad.
+        from mesh2cad.parametric import Unsupported, extract
+
+        deep = _cyl(_plate(), 30.0, 20.0, -1, 15, 4.0)
+        deep = _cyl(deep, 30.0, 20.0, -1, 12.0, outer)
+        res = convert_mesh(to_mesh(deep), tol=0.01, with_report=False)
+        with pytest.raises(Unsupported, match="from the bottom face"):
+            extract(res.mesh, res.regions, res.tol)
