@@ -124,3 +124,57 @@ def test_edit_bottom_countersink_inside_a_pad(tmp_path):
         with pytest.raises(GeometryError, match="hole_1_csk_d reaches above the plate"):
             check_edit(str(path), {"base_t": 3.0, "pad_1_h": 11.0, "hole_1_y": 24.0})
         check_edit(str(path), {"hole_1_depth": 7.0, "hole_1_csk_angle": 120.0, "hole_1_y": 24.0})
+
+
+def _bottom_cbore_part(x=30.0, y=20.0, depth=8.0, outer=10.0, recess=3.0):
+    solid = cq.Workplane("XY").box(60, 40, 10, centered=(False, False, False))
+    solid = solid.union(cq.Workplane("XY", origin=(30.0, 20.0, 10)).rect(24, 16).extrude(6))
+    solid = solid.cut(cq.Workplane("XY", origin=(x, y, -1)).circle(2).extrude(depth + 1))
+    return solid.cut(cq.Workplane("XY", origin=(x, y, -1)).circle(outer / 2).extrude(recess + 1))
+
+
+@pytest.mark.parametrize("x,depth,outer,recess", [
+    (30.0, 8.0, 18.0, 3.0),
+    (8.0, 8.0, 8.0, 3.0),
+    (30.0, 14.0, 10.0, 3.0),
+    (30.0, 14.0, 10.0, 11.5),
+])
+def test_bottom_counterbore_on_a_blind_hole(x, depth, outer, recess):
+    solid = _bottom_cbore_part(x=x, depth=depth, outer=outer, recess=recess)
+    code, scad, macro, q = _scripts(solid)
+    for text in (code, scad, macro):
+        p = _params(text)
+        assert p["hole_1_d"] == pytest.approx(4.0, abs=0.01)
+        assert p["hole_1_depth"] == pytest.approx(depth, abs=0.01)
+        assert p["hole_1_cbore_d"] == pytest.approx(outer, abs=0.02)
+        assert p["hole_1_cbore_depth"] == pytest.approx(recess, abs=0.02)
+        assert "blind depth from bottom face" in text
+    assert q is not None and q["max_deviation"] < 0.05
+    rebuilt = run_script(code)
+    assert rebuilt.volume == pytest.approx(solid.val().Volume(), rel=0.002)
+    assert not rebuilt.contains([[x + 3.0, 20.0, recess - 0.3]])[0]
+    assert rebuilt.contains([[x + 3.0, 20.0, recess + 0.3]])[0]
+    assert rebuilt.contains([[x, 20.0, depth + 0.3]])[0]
+
+
+def test_blind_bottom_counterbore_cutting_the_side_of_a_pad_is_refused():
+    solid = _bottom_cbore_part(depth=14.0, outer=18.0, recess=11.5)
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    with pytest.raises(Unsupported, match="wider than the room in the pad"):
+        extract(res.mesh, res.regions, res.tol)
+
+
+def test_edit_bottom_counterbore_on_a_blind_hole(tmp_path):
+    code, scad, macro, _ = _scripts(_bottom_cbore_part())
+    for ext, text in (("py", code), ("scad", scad), ("FCMacro", macro)):
+        path = tmp_path / f"cbore.{ext}"
+        path.write_text(text)
+        check_edit(str(path), {"hole_1_cbore_d": 18.0, "hole_1_cbore_depth": 5.0})
+        check_edit(str(path), {"hole_1_depth": 14.0, "hole_1_cbore_depth": 12.0})
+        with pytest.raises(GeometryError, match="blind depth"):
+            check_edit(str(path), {"hole_1_cbore_depth": 8.0})
+        with pytest.raises(GeometryError, match="hole_1_cbore_d reaches above the plate"):
+            check_edit(str(path), {"hole_1_depth": 14.0, "hole_1_cbore_depth": 12.0,
+                                   "hole_1_cbore_d": 18.0})
+        with pytest.raises(GeometryError, match="breaks through the plate"):
+            check_edit(str(path), {"hole_1_x": 8.0, "hole_1_depth": 10.0})

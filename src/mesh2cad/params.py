@@ -1302,7 +1302,8 @@ def _check_cbore_depth(script: Script, scalars: dict[str, float]) -> None:
         elif (axis_span := _hole_axis_span(script, scalars, idx, notes)) is not None:
             # Combined extrusions have no base_t or extrude_len.
             span, span_key = axis_span
-        pad = _hole_recess_pad(notes, idx) or _bottom_cbore_pad(notes, idx)
+        pad = (_hole_recess_pad(notes, idx) or _bottom_cbore_pad(notes, idx)
+               or _bottom_blind_recess_pad(notes, idx, scalars, "cbore"))
         if span is not None and span_key == "base_t" and pad and f"{pad}_h" in scalars:
             span += float(scalars[f"{pad}_h"])
             span_key = f"base_t + {pad}_h"
@@ -3046,6 +3047,12 @@ def _check_bottom_blind_recesses(script: Script, scalars: dict[str, float]) -> N
                 at_pad = float(csk_d) / 2.0 - thick * math.tan(math.radians(float(angle) / 2.0))
                 if at_pad > float(scalars[f"{prefix}_d"]) / 2.0 + 1e-6:
                     sections.append((f"{prefix}_csk_d", at_pad))
+        if (notes.get(f"{prefix}_cbore_depth", "").strip()
+                == "counterbore depth on the bottom face of a blind hole"):
+            cbore_depth = float(scalars[f"{prefix}_cbore_depth"])
+            if cbore_depth > thick + 1e-6 and f"{prefix}_cbore_d" in scalars:
+                wider = float(scalars[f"{prefix}_cbore_d"]) / 2.0
+                sections.append((f"{prefix}_cbore_d", wider))
         x, y = float(scalars[f"{prefix}_x"]), float(scalars[f"{prefix}_y"])
         for owner, radius in sections:
             if not any(abs(x - px) + radius <= half_w + 1e-6
