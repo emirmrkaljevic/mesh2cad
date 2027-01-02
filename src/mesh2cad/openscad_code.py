@@ -1047,7 +1047,7 @@ def render_mesh(code: str, work: Path, timeout: float = 300.0) -> trimesh.Trimes
     work.mkdir(parents=True, exist_ok=True)
     scad = work / "part.scad"
     stl = work / "part.stl"
-    scad.write_text(code)
+    scad.write_text(code, encoding="utf-8")
     proc = subprocess.run([bin, "-o", str(stl), str(scad)],
                           capture_output=True, text=True, timeout=timeout)
     err = (proc.stderr or proc.stdout or "").strip()

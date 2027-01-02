@@ -230,7 +230,7 @@ def cadquery_file(src: str, dst: str, tol: float | None = None, **kw) -> dict:
 
     from .cadquery_code import to_cadquery
     code, q = _parametric_script(src, to_cadquery, tol, **kw)
-    Path(dst).write_text(code)
+    Path(dst).write_text(code, encoding="utf-8")
     return {"output_path": dst, "parameters": _script_parameters(code), "check": q}
 
 
@@ -249,7 +249,7 @@ def freecad_file(src: str, dst: str, tol: float | None = None, **kw) -> dict:
 
     from .freecad_code import to_freecad
     code, q = _parametric_script(src, to_freecad, tol, **kw)
-    Path(dst).write_text(code)
+    Path(dst).write_text(code, encoding="utf-8")
     return {"output_path": dst, "parameters": _script_parameters(code), "check": q,
             "verified": q is not None}
 
@@ -266,6 +266,6 @@ def openscad_file(src: str, dst: str, tol: float | None = None, **kw) -> dict:
 
     from .openscad_code import to_openscad
     code, q = _parametric_script(src, to_openscad, tol, **kw)
-    Path(dst).write_text(code)
+    Path(dst).write_text(code, encoding="utf-8")
     return {"output_path": dst, "parameters": _script_parameters(code), "check": q,
             "verified": q is not None}

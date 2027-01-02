@@ -1,6 +1,7 @@
 """Region segmentation by normal-coherent region growing + primitive fits."""
 from __future__ import annotations
 
+import functools
 import math
 from collections import deque
 from dataclasses import dataclass
@@ -49,6 +50,23 @@ def _analytic_mesh(m: trimesh.Trimesh) -> bool:
     return float(np.sort(hist)[-8:].sum()) / total >= 0.75
 
 
+def reads_mesh(fn):
+    """Check the cache of the mesh once per call of ``fn``, not at every access.
+
+    trimesh verifies a hash before it hands out any cached property, and an
+    indexed read such as ``m.vertices[i]`` makes it hash the whole array again.
+    In a loop over the faces of a big mesh that costs far more than the work.
+    Only for functions that never change the mesh ``m``, their first argument.
+    """
+    @functools.wraps(fn)
+    def wrapper(m, *args, **kwargs):
+        m._cache.verify()
+        with m._cache:
+            return fn(m, *args, **kwargs)
+    return wrapper
+
+
+@reads_mesh
 def segment(m: trimesh.Trimesh, tol: float, angle_deg: float = 20.0,
             min_area_frac: float = 0.002, cylinders: bool = True,
             spheres: bool = True, cones: bool = True) -> list[Region]:
@@ -1648,6 +1666,7 @@ def _merge_cylinders(m, regs, tol, adjacent_only=False):
 
 def _dissolve_small(m, nb, regs, tol, frac=0.05, match_normals=False):
     """Small fitted regions that neighbours explain anyway get absorbed."""
+    dist = {}  # no surface changes in here, so every trial can reuse the distances
     for i in np.argsort([r.area for r in regs]):
         r = regs[i]
         if r.surface is None or r.area >= frac * m.area or not len(r.faces):
@@ -1663,9 +1682,10 @@ def _dissolve_small(m, nb, regs, tol, frac=0.05, match_normals=False):
             continue
         trial = list(regs)
         trial[i] = Region(r.faces, None, r.area)
-        trial = _absorb(m, nb, trial, tol, match_normals=match_normals)
+        trial = _absorb(m, nb, trial, tol, match_normals=match_normals, dist=dist)
         if 0 < len(trial[i].faces) < 0.15 * len(r.faces) or r.area < 0.002 * m.area:
-            trial = _absorb(m, nb, trial, tol, max_d=np.inf, match_normals=match_normals)
+            trial = _absorb(m, nb, trial, tol, max_d=np.inf, match_normals=match_normals,
+                            dist=dist)
         if len(trial[i].faces) == 0:
             regs = trial
     return regs
@@ -1706,13 +1726,25 @@ def _matches_surface(surface, normal, point) -> bool:
     return True
 
 
-def _absorb(m, nb, regs, tol, rounds=50, force_frac=0.0, max_d=None, match_normals=False):
-    """Give faceted faces to an adjacent fitted region when they fit it."""
+def _absorb(m, nb, regs, tol, rounds=50, force_frac=0.0, max_d=None, match_normals=False,
+            dist=None):
+    """Give faceted faces to an adjacent fitted region when they fit it.
+
+    ``dist`` keeps the distance of a face to a surface, inf when the normals
+    do not match, under ``(face, id(surface))``. Share it between calls only
+    while the surfaces stay alive and unchanged.
+    """
     label = -np.ones(len(m.faces), int)
     for i, r in enumerate(regs):
         label[r.faces] = i
     fitted = np.array([r.surface is not None for r in regs])
-    tri = m.triangles
+    # every access to these checks the cache of the mesh, so read them once
+    tri, area = m.triangles, m.area_faces
+    if match_normals:
+        normals, centers = m.face_normals, m.triangles_center
+    if dist is None:
+        dist = {}
+    limit = 5 * tol if max_d is None else max_d
     if force_frac > 0:
         # only force-absorb faceted connected bits that are tiny
         small = np.zeros(len(m.faces), bool)
@@ -1722,30 +1754,42 @@ def _absorb(m, nb, regs, tol, rounds=50, force_frac=0.0, max_d=None, match_norma
                 small[comp] = True
     else:
         small = None
+    cand = np.where(~fitted[label])[0]
+    if small is not None:
+        cand = cand[small[cand]]
     for _ in range(rounds):
         changed = False
-        cand = np.where(~fitted[label])[0]
-        if small is not None:
-            cand = cand[small[cand]]
         for f in cand:
             best, bd = None, np.inf
             for g in nb[f]:
                 j = label[g]
                 if not fitted[j]:
                     continue
-                if match_normals and not _matches_surface(
-                        regs[j].surface, m.face_normals[f], m.triangles_center[f]):
-                    continue
-                d = regs[j].surface.distance(tri[f]).max()
+                surf = regs[j].surface
+                key = (f, id(surf))
+                d = dist.get(key)
+                if d is None:
+                    if match_normals and not _matches_surface(surf, normals[f], centers[f]):
+                        d = np.inf
+                    else:
+                        d = surf.distance(tri[f]).max()
+                    dist[key] = d
                 if d < bd:
                     best, bd = j, d
-            if best is not None and (bd < (5 * tol if max_d is None else max_d) or force_frac > 0):
+            if best is not None and (bd < limit or force_frac > 0):
                 label[f] = best
                 changed = True
         if not changed:
             break
-    return [Region(np.where(label == i)[0], r.surface, float(m.area_faces[label == i].sum()))
-            for i, r in enumerate(regs)]
+        cand = cand[~fitted[label[cand]]]  # only these can still be free
+    # numpy sorts 16 bit numbers in linear time
+    order = np.argsort(label.astype(np.int16 if len(regs) < 2**15 else int), kind="stable")
+    ends = np.searchsorted(label[order], np.arange(len(regs) + 1))
+    out = []
+    for i, r in enumerate(regs):
+        faces = order[ends[i]:ends[i + 1]]
+        out.append(Region(faces, r.surface, float(area[faces].sum())))
+    return out
 
 
 def _refit(tri, area, members, plane):
@@ -2118,10 +2162,8 @@ def _sharp_count(m, faces, sharp):
     inside = np.zeros(len(m.faces), bool)
     inside[faces] = True
     n = 0
-    for a, b in m.face_adjacency:
-        a, b = int(a), int(b)
-        if not inside[a] or not inside[b]:
-            continue
+    pairs = m.face_adjacency
+    for a, b in pairs[inside[pairs].all(axis=1)].tolist():
         key = (a, b) if a < b else (b, a)
         if key in sharp:
             n += 1
@@ -3236,8 +3278,9 @@ def _dissolve_boundary_specks(m, regs, tol):
     through the fillet. That nick is its own loop and the plane cannot be
     trimmed to one circle.
     """
-    from .brep import _loops
+    from .brep import _edge_faces, _loops
     regs = [r for r in regs if len(r.faces)]
+    adj = _edge_faces(m)
     for _ in range(4):
         label = -np.ones(len(m.faces), int)
         for i, reg in enumerate(regs):
@@ -3247,7 +3290,7 @@ def _dissolve_boundary_specks(m, regs, tol):
         for i, reg in enumerate(regs):
             if not isinstance(reg.surface, Plane) or not len(reg.faces):
                 continue
-            loops = _loops(m, label, i)
+            loops = _loops(m, label, i, adj)
             if not loops:
                 continue
             give = {}
