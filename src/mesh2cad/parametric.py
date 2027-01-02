@@ -1428,6 +1428,22 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
                     h["from"] = -1
                     feats["holes"].append(h)
                     continue
+            if (feats.get("pads") and len(g) == 2
+                    and g[0].kind == "cone" and g[1].kind == "cylinder"
+                    and g[0].ra > g[0].rb
+                    and zmin + eps < g[1].zb < ztop - eps):
+                k, c = g
+                if (abs(k.za - zmin) > eps or abs(k.zb - c.za) > eps
+                        or abs(k.rb - c.ra) > eps or k.zb <= k.za or c.zb <= c.za + eps):
+                    raise Unsupported("hole profile is not a plain or countersunk hole")
+                if k.fillets or c.fillets:
+                    raise Unsupported("a countersink on a blind hole from the bottom face with a fillet is not supported yet")
+                h.update(d=2 * c.ra, csk_d=2 * k.ra,
+                         csk_angle=2 * math.degrees(math.atan2(k.ra - k.rb, k.zb - k.za)))
+                h["_exit_z"] = float(c.zb)
+                h["_exit_r"] = float(c.ra)
+                feats["holes"].append(h)
+                continue
             cyl = [s for s in g if s.kind == "cylinder"]
             if len(cyl) != 1 or cyl[0] is not g[0]:
                 raise Unsupported("hole profile is not a plain, counterbored or countersunk hole")
@@ -2349,6 +2365,8 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
                 csk_note = f"countersink diameter on top of pad_{csk_pad}" if csk_pad else "countersink diameter"
                 if csk_pad and d.get("from", 1) < 0:
                     csk_note = f"countersink diameter on the bottom face, through pad_{csk_pad}"
+                elif d.get("from", 1) < 0 and "depth" in d:
+                    csk_note = "countersink diameter on the bottom face of a blind hole"
                 p(f"{n}_csk_d", d["csk_d"], csk_note)
                 p(f"{n}_csk_angle", d["csk_angle"], "countersink angle")
             if "cbore_d" in d:

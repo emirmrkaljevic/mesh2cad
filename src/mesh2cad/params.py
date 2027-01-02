@@ -625,6 +625,7 @@ def _check_geometry(script: Script, resolved: dict[str, float]) -> None:
         _check_pad_overlaps(script, scalars)
         _check_pad_recessed_holes(script, scalars)
         _check_pad_blind_holes(script, scalars)
+        _check_bottom_blind_recesses(script, scalars)
         _check_pad_blind_slots(script, scalars)
         _check_slots_moved_into_pads(script, scalars)
         _check_holes_moved_into_pads(script, scalars)
@@ -1381,7 +1382,8 @@ def _check_csk_depth(script: Script, scalars: dict[str, float]) -> None:
         elif (axis_span := _hole_axis_span(script, scalars, idx, notes)) is not None:
             # Combined extrusions have no base_t or extrude_len.
             span, span_key = axis_span
-        pad = _hole_recess_pad(notes, idx) or _bottom_csk_pad(notes, idx)
+        pad = (_hole_recess_pad(notes, idx) or _bottom_csk_pad(notes, idx)
+           or _bottom_blind_recess_pad(notes, idx, scalars, "csk"))
         if span is not None and span_key == "base_t" and pad and f"{pad}_h" in scalars:
             span += float(scalars[f"{pad}_h"])
             span_key = f"base_t + {pad}_h"
@@ -3006,6 +3008,77 @@ def _check_pad_recessed_holes(script: Script, scalars: dict[str, float]) -> None
             raise GeometryError(
                 f"{owner} opens on the top of {pad} and must stay inside {pad}"
             )
+
+
+def _check_bottom_blind_recesses(script: Script, scalars: dict[str, float]) -> None:
+    """Keep a recess on a bottom blind hole inside the pad when the recess reaches it.
+
+    A recess that stops inside the plate may be wider than the pad above.
+    """
+    notes = script.notes()
+    if "base_t" not in scalars:
+        return
+    pads = _pads(scalars)
+    if not pads:
+        return
+    thick = float(scalars["base_t"])
+    for name, value in scalars.items():
+        matched = re.fullmatch(r"hole_(\d+)_depth", name)
+        if not matched:
+            continue
+        idx = matched.group(1)
+        prefix = f"hole_{idx}"
+        if not notes.get(name, "").strip().startswith("blind depth from bottom face"):
+            continue
+        if (_hole_axis(idx, scalars, notes) or "Z") != "Z":
+            continue
+        if float(value) <= thick + 1e-6:
+            continue
+        keys = [f"{prefix}_{k}" for k in ("x", "y", "d")]
+        if any(k not in scalars for k in keys):
+            continue
+        sections = []
+        if (notes.get(f"{prefix}_csk_d", "").strip()
+                == "countersink diameter on the bottom face of a blind hole"):
+            csk_d = scalars.get(f"{prefix}_csk_d")
+            angle = scalars.get(f"{prefix}_csk_angle")
+            if csk_d is not None and angle is not None and 0.0 < float(angle) < 180.0:
+                at_pad = float(csk_d) / 2.0 - thick * math.tan(math.radians(float(angle) / 2.0))
+                if at_pad > float(scalars[f"{prefix}_d"]) / 2.0 + 1e-6:
+                    sections.append((f"{prefix}_csk_d", at_pad))
+        x, y = float(scalars[f"{prefix}_x"]), float(scalars[f"{prefix}_y"])
+        for owner, radius in sections:
+            if not any(abs(x - px) + radius <= half_w + 1e-6
+                       and abs(y - py) + radius <= half_l + 1e-6
+                       for _pad, px, py, half_w, half_l in pads):
+                raise GeometryError(
+                    f"{owner} reaches above the plate and must stay inside the pad above it"
+                )
+
+
+def _bottom_blind_recess_pad(notes: dict[str, str], idx: str,
+                             scalars: dict[str, float], kind: str) -> str | None:
+    """Pad holding a blind hole from the bottom face with the given recess."""
+    prefix = f"hole_{idx}"
+    key = f"{prefix}_csk_d" if kind == "csk" else f"{prefix}_cbore_depth"
+    label = "countersink diameter" if kind == "csk" else "counterbore depth"
+    if notes.get(key, "").strip() != f"{label} on the bottom face of a blind hole":
+        return None
+    depth_key = f"{prefix}_depth"
+    note = notes.get(depth_key, "").strip()
+    if not note.startswith("blind depth from bottom face") or "base_t" not in scalars:
+        return None
+    if any(f"{prefix}_{k}" not in scalars for k in ("x", "y", "d", "depth")):
+        return None
+    x, y = float(scalars[f"{prefix}_x"]), float(scalars[f"{prefix}_y"])
+    radius = float(scalars[f"{prefix}_d"]) / 2.0
+    found = re.search(r"ending inside (pad_\d+)", note)
+    for pad, px, py, half_w, half_l in _pads(scalars):
+        if found and pad != found.group(1):
+            continue
+        if abs(x - px) + radius <= half_w + 1e-6 and abs(y - py) + radius <= half_l + 1e-6:
+            return pad
+    return None
 
 
 def _check_pad_blind_slots(script: Script, scalars: dict[str, float]) -> None:
