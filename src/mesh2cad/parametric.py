@@ -1420,6 +1420,25 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
                         stepped = None
             if (not stepped and feats.get("pads") and len(g) == 2
                     and all(s.kind == "cylinder" for s in g)
+                    and g[0].za > zmin + eps and g[1].ra > g[0].ra + eps):
+                narrow, wide = g
+                pad_index = _pad_top_under(feats, hole_xy=(st.x, st.y), radius=float(wide.rb),
+                                           z=float(wide.zb), ztop=ztop, eps=eps)
+                if pad_index is not None:
+                    if (abs(narrow.zb - wide.za) > eps or narrow.zb <= narrow.za + eps
+                            or wide.zb <= wide.za + eps):
+                        raise Unsupported("hole profile is not a plain, counterbored or countersunk hole")
+                    if narrow.fillets or wide.fillets:
+                        raise Unsupported("a counterbore on a pad top with a fillet is not supported yet")
+                    pad_top = ztop + float(feats["pads"][pad_index - 1]["h"])
+                    h.update(d=2 * float(narrow.ra), cbore_d=2 * float(wide.ra),
+                             cbore_depth=pad_top - float(wide.za),
+                             depth=pad_top - float(narrow.za), from_pad=pad_index)
+                    h["from"] = 1
+                    feats["holes"].append(h)
+                    continue
+            if (not stepped and feats.get("pads") and len(g) == 2
+                    and all(s.kind == "cylinder" for s in g)
                     and abs(g[0].za - zmin) <= eps
                     and g[0].ra > g[1].ra + eps):
                 wide, narrow = g
@@ -2418,8 +2437,9 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
             if "cbore_d" in d:
                 face = "top face" if d.get("from", 1) > 0 else "bottom face"
                 p(f"{n}_cbore_d", d["cbore_d"], "counterbore diameter")
-                if d.get("from", 1) > 0 and d.get("through_pad"):
-                    p(f"{n}_cbore_depth", d["cbore_depth"], f"counterbore depth from top of pad_{d['through_pad']}")
+                if d.get("from", 1) > 0 and (d.get("through_pad") or d.get("from_pad")):
+                    cbore_pad = d.get("through_pad") or d["from_pad"]
+                    p(f"{n}_cbore_depth", d["cbore_depth"], f"counterbore depth from top of pad_{cbore_pad}")
                 elif d.get("through_pad"):
                     p(f"{n}_cbore_depth", d["cbore_depth"],
                       f"counterbore depth from the bottom face, through pad_{d['through_pad']}")

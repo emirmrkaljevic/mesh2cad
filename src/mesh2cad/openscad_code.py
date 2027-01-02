@@ -474,7 +474,8 @@ def _cuts(feats: dict) -> list[str]:
             )
         if "cbore_d" in d:
             if d.get("from", 1) > 0:
-                mouth = f"top + pad_{d['through_pad']}_h" if d.get("through_pad") else "top"
+                cbore_pad = d.get("through_pad") or d.get("from_pad")
+                mouth = f"top + pad_{cbore_pad}_h" if cbore_pad else "top"
                 cuts.append(
                     f"translate([{n}_x, {n}_y, {mouth} - {n}_cbore_depth])\n"
                     f"  cylinder(h={n}_cbore_depth + 1, d={n}_cbore_d);"

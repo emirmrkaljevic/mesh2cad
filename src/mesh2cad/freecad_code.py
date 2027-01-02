@@ -470,7 +470,8 @@ def _render_box(feats: dict, tol: float, source: str | None) -> str:
             )
         if "cbore_d" in d:
             if d.get("from", 1) > 0:
-                mouth = f"top + pad_{d['through_pad']}_h" if d.get("through_pad") else "top"
+                cbore_pad = d.get("through_pad") or d.get("from_pad")
+                mouth = f"top + pad_{cbore_pad}_h" if cbore_pad else "top"
                 body.append(
                     f"result = result.cut(Part.makeCylinder({n}_cbore_d / 2, {n}_cbore_depth + 1, "
                     f"App.Vector({n}_x, {n}_y, {mouth} - {n}_cbore_depth), App.Vector(0, 0, 1)))"
