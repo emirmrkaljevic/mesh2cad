@@ -191,7 +191,7 @@ def _convert_checked(a) -> int:
     r = res.report
     if a.report:
         p = Path(a.report)
-        p.write_text(to_markdown(r) if p.suffix.lower() == ".md" else dumps(r))
+        p.write_text(to_markdown(r) if p.suffix.lower() == ".md" else dumps(r), encoding="utf-8")
     if a.json:
         out_r = {**r, "scripts": scripts} if scripts else r
         print(dumps(out_r))

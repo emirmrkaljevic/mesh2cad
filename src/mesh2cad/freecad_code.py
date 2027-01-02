@@ -908,8 +908,8 @@ def render_mesh(code: str, work: Path, timeout: float = 300.0) -> trimesh.Trimes
     driver = work / "drive.py"
     stl = work / "part.stl"
     marker = work / "part.ok"
-    macro.write_text(code)
-    driver.write_text(_driver_source(macro, stl, marker))
+    macro.write_text(code, encoding="utf-8")
+    driver.write_text(_driver_source(macro, stl, marker), encoding="utf-8")
     env = os.environ.copy()
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
