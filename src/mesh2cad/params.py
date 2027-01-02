@@ -1381,7 +1381,7 @@ def _check_csk_depth(script: Script, scalars: dict[str, float]) -> None:
         elif (axis_span := _hole_axis_span(script, scalars, idx, notes)) is not None:
             # Combined extrusions have no base_t or extrude_len.
             span, span_key = axis_span
-        pad = _hole_recess_pad(notes, idx)
+        pad = _hole_recess_pad(notes, idx) or _bottom_csk_pad(notes, idx)
         if span is not None and span_key == "base_t" and pad and f"{pad}_h" in scalars:
             span += float(scalars[f"{pad}_h"])
             span_key = f"base_t + {pad}_h"
@@ -2834,6 +2834,9 @@ def _check_pad_overlaps(script: Script, scalars: dict[str, float]) -> None:
                 and float(scalars.get(f"hole_{idx}_cbore_depth", 0.0)) <= float(scalars["base_t"]) + 1e-6):
             # A counterbore that stops inside the plate does not meet the pad.
             owner, radius = f"hole_{idx}_d", float(value) / 2.0
+        csk_section = _bottom_csk_pad_section(notes, idx, scalars)
+        if csk_section is not None:
+            owner, radius = csk_section
         disks.append((owner, float(scalars[f"hole_{idx}_x"]), float(scalars[f"hole_{idx}_y"]), radius))
     for name in scalars:
         for regex, kind in ((_ROW_N, "row"), (_GRID_NX, "grid"), (_CIRCLE_N, "circle")):
@@ -2917,6 +2920,30 @@ def _bottom_cbore_pad(notes: dict[str, str], idx: str) -> str | None:
     return found.group(1) if found else None
 
 
+def _bottom_csk_pad(notes: dict[str, str], idx: str) -> str | None:
+    """Pad over a through hole whose countersink opens on the plate bottom."""
+    found = re.search(r"countersink diameter on the bottom face, through (pad_\d+)",
+                      notes.get(f"hole_{idx}_csk_d", ""))
+    return found.group(1) if found else None
+
+
+def _bottom_csk_pad_section(notes: dict[str, str], idx: str,
+                            scalars: dict[str, float]) -> tuple[str, float] | None:
+    """Radius of a bottom countersink's hole where it enters the pad above."""
+    if not _bottom_csk_pad(notes, idx):
+        return None
+    keys = [f"hole_{idx}_d", f"hole_{idx}_csk_d", f"hole_{idx}_csk_angle", "base_t"]
+    if any(k not in scalars for k in keys):
+        return None
+    hole_d, csk_d, angle, base_t = (float(scalars[k]) for k in keys)
+    radius = hole_d / 2.0
+    if 0.0 < angle < 180.0:
+        at_pad = csk_d / 2.0 - base_t * math.tan(math.radians(angle / 2.0))
+        if at_pad > radius + 1e-6:
+            return f"hole_{idx}_csk_d", min(at_pad, csk_d / 2.0)
+    return f"hole_{idx}_d", radius
+
+
 def _check_pad_recessed_holes(script: Script, scalars: dict[str, float]) -> None:
     """Keep a counterbore or countersink measured from a pad top inside that pad.
 
@@ -2950,6 +2977,21 @@ def _check_pad_recessed_holes(script: Script, scalars: dict[str, float]) -> None
                 raise GeometryError(
                     f"{owner} is part of a counterbored hole from the bottom face "
                     f"and must stay inside {bottom_pad}"
+                )
+            continue
+        bottom_csk = _bottom_csk_pad(notes, idx)
+        if bottom_csk is not None and bottom_csk in pads:
+            if f"hole_{idx}_x" not in scalars or f"hole_{idx}_y" not in scalars:
+                continue
+            section = _bottom_csk_pad_section(notes, idx, scalars)
+            owner, radius = section if section is not None else (f"hole_{idx}_d", float(value) / 2.0)
+            _p, px, py, half_w, half_l = pads[bottom_csk]
+            dx = abs(float(scalars[f"hole_{idx}_x"]) - px) + radius
+            dy = abs(float(scalars[f"hole_{idx}_y"]) - py) + radius
+            if dx > half_w + 1e-6 or dy > half_l + 1e-6:
+                raise GeometryError(
+                    f"{owner} is part of a countersunk hole from the bottom face "
+                    f"and must stay inside {bottom_csk}"
                 )
             continue
         if pad is None or pad not in pads:
@@ -3122,6 +3164,9 @@ def _check_holes_moved_into_pads(script: Script, scalars: dict[str, float]) -> N
         if (_bottom_cbore_pad(notes, idx) and "base_t" in scalars
                 and float(scalars.get(f"{prefix}_cbore_depth", 0.0)) <= float(scalars["base_t"]) + 1e-6):
             radius = float(value) / 2.0
+        csk_section = _bottom_csk_pad_section(notes, idx, scalars)
+        if csk_section is not None:
+            radius = csk_section[1]
         x, y = float(scalars[f"{prefix}_x"]), float(scalars[f"{prefix}_y"])
         for owner, px, py, half_w, half_l in pads:
             if owner == above:

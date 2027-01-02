@@ -1404,6 +1404,30 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
                 h["from"] = stepped["from"]
                 feats["holes"].append(h)
                 continue
+            if (not st.outward and feats.get("pads") and len(g) == 2
+                    and g[0].kind == "cone" and g[1].kind == "cylinder"
+                    and g[0].ra > g[0].rb):
+                k, c = g
+                pad_bottom = _pad_top_under(feats, hole_xy=(st.x, st.y), radius=float(c.rb),
+                                            z=float(c.zb), ztop=ztop, eps=eps)
+                if pad_bottom is not None:
+                    if (abs(k.za - zmin) > eps or abs(k.zb - c.za) > eps
+                            or abs(k.rb - c.ra) > eps or k.zb <= k.za):
+                        raise Unsupported("hole profile is not a plain or countersunk hole")
+                    if k.fillets or c.fillets:
+                        raise Unsupported("a countersink through a pad from the bottom face with a fillet is not supported yet")
+                    if k.zb > ztop + eps:
+                        at_pad = float(k.ra) + (float(k.rb) - float(k.ra)) * (
+                            (ztop - float(k.za)) / (float(k.zb) - float(k.za)))
+                        if _pad_top_under(feats, hole_xy=(st.x, st.y), radius=at_pad,
+                                          z=float(c.zb), ztop=ztop, eps=eps) != pad_bottom:
+                            raise Unsupported("a countersink from the bottom face is wider than the room in the pad it reaches")
+                    h.update(d=2 * c.ra, csk_d=2 * k.ra,
+                             csk_angle=2 * math.degrees(math.atan2(k.ra - k.rb, k.zb - k.za)),
+                             through_pad=pad_bottom)
+                    h["from"] = -1
+                    feats["holes"].append(h)
+                    continue
             cyl = [s for s in g if s.kind == "cylinder"]
             if len(cyl) != 1 or cyl[0] is not g[0]:
                 raise Unsupported("hole profile is not a plain, counterbored or countersunk hole")
@@ -2323,6 +2347,8 @@ def named_parameters(feats: dict, tol: float = 0.01) -> list[tuple[str, float, s
             if "csk_d" in d:
                 csk_pad = d.get("from_pad") or d.get("through_pad")
                 csk_note = f"countersink diameter on top of pad_{csk_pad}" if csk_pad else "countersink diameter"
+                if csk_pad and d.get("from", 1) < 0:
+                    csk_note = f"countersink diameter on the bottom face, through pad_{csk_pad}"
                 p(f"{n}_csk_d", d["csk_d"], csk_note)
                 p(f"{n}_csk_angle", d["csk_angle"], "countersink angle")
             if "cbore_d" in d:

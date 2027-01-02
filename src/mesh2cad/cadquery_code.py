@@ -511,7 +511,13 @@ def render(feats: dict, tol: float = 0.01, source: str | None = None) -> str:
                 span = f"base_t + pad_{d['through_pad']}_h + 2"
             body.append(f"result = result.cut(cq.Workplane(\"XY\", origin=({n}_x, {n}_y, base_z0 - 1))"
                         f".circle({n}_d / 2).extrude({span}))")
-        if "csk_d" in d:
+        if "csk_d" in d and d.get("from", 1) < 0:
+            slope = f"math.tan(math.radians({n}_csk_angle / 2))"
+            body += [f"_h = ({n}_csk_d - {n}_d) / 2 / {slope}",
+                     f"result = result.cut(cq.Workplane().add(cq.Solid.makeCone("
+                     f"{n}_csk_d / 2 + {slope}, {n}_d / 2, _h + 1, "
+                     f"cq.Vector({n}_x, {n}_y, base_z0 - 1))))"]
+        elif "csk_d" in d:
             csk_pad = d.get("from_pad") or d.get("through_pad")
             mouth = f"top + pad_{csk_pad}_h" if csk_pad else "top"
             body += [f"_h = ({n}_csk_d - {n}_d) / 2 / math.tan(math.radians({n}_csk_angle / 2))",
