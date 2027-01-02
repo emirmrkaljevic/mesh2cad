@@ -81,3 +81,46 @@ def test_edit_bottom_countersink_on_a_blind_hole(tmp_path):
             check_edit(str(out), {"hole_1_y": 24.0, "base_t": 5.0, "pad_1_h": 8.0, "hole_1_csk_d": 14.0, "hole_1_csk_angle": 60.0})
         with pytest.raises(GeometryError, match=r"base_t \+ pad_1_h"):
             check_edit(str(out), {"hole_1_depth": 14.0})
+
+
+@pytest.mark.parametrize("outer,angle,plate_t", [(10.0, 90.0, 10.0), (14.0, 60.0, 6.0)])
+def test_bottom_countersink_on_a_blind_hole_ending_inside_a_pad(outer, angle, plate_t):
+    depth = plate_t + 4.0
+    solid = _part(depth=depth, outer=outer, angle=angle, plate_t=plate_t, pad_h=8.0)
+    code, scad, macro, q = _scripts(solid)
+    for text in (code, scad, macro):
+        p = _params(text)
+        assert p["hole_1_depth"] == pytest.approx(depth, abs=0.01)
+        assert p["hole_1_csk_d"] == pytest.approx(outer, abs=0.02)
+        assert p["hole_1_csk_angle"] == pytest.approx(angle, abs=0.1)
+        assert "blind depth from bottom face, ending inside pad_1" in text
+    assert q is not None and q["max_deviation"] < 0.05
+    rebuilt = run_script(code)
+    assert rebuilt.volume == pytest.approx(solid.val().Volume(), rel=0.002)
+    assert not rebuilt.contains([[30.0, 20.0, depth - 0.3]])[0]
+    assert rebuilt.contains([[30.0, 20.0, depth + 0.3]])[0]
+
+
+def test_blind_bottom_countersink_cutting_the_side_of_a_pad_is_refused():
+    # The 22 mm mouth of the 90 degree cone is 18 mm where the 2 mm plate meets the 16 mm pad.
+    solid = _part(depth=10.0, outer=22.0, angle=90.0, plate_t=2.0, pad_h=10.0)
+    res = convert_mesh(to_mesh(solid), tol=0.01, with_report=False)
+    with pytest.raises(Unsupported, match="wider than the room in the pad"):
+        extract(res.mesh, res.regions, res.tol)
+
+
+def test_edit_bottom_countersink_inside_a_pad(tmp_path):
+    code, scad, macro, _ = _scripts(
+        _part(depth=10.0, outer=14.0, angle=60.0, plate_t=6.0, pad_h=8.0))
+    for ext, text in (("py", code), ("scad", scad), ("FCMacro", macro)):
+        path = tmp_path / f"inside.{ext}"
+        path.write_text(text)
+        check_edit(str(path), {"hole_1_depth": 11.0})
+        with pytest.raises(GeometryError, match=r"base_t \+ pad_1_h is 14"):
+            check_edit(str(path), {"hole_1_depth": 14.0})
+        with pytest.raises(GeometryError, match="pad_1"):
+            check_edit(str(path), {"hole_1_x": 50.0})
+        # Lowering the plate makes the cone wider where it enters the pad.
+        with pytest.raises(GeometryError, match="hole_1_csk_d reaches above the plate"):
+            check_edit(str(path), {"base_t": 3.0, "pad_1_h": 11.0, "hole_1_y": 24.0})
+        check_edit(str(path), {"hole_1_depth": 7.0, "hole_1_csk_angle": 120.0, "hole_1_y": 24.0})

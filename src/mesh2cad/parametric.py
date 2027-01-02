@@ -1186,6 +1186,27 @@ def _assign_boss_holes(feats: dict, zmin: float, ztop: float, eps: float) -> Non
             if "stops_in_pad" in hole:
                 continue
         raise Unsupported("hole does not start at the top face")
+    for hole in feats["holes"]:
+        if not hole.pop("_bottom_blind_recess", False):
+            continue
+        if "depth" not in hole:
+            raise Unsupported("a recessed blind hole from the bottom face must stop inside the plate or a pad")
+        if not hole.get("stops_in_pad"):
+            continue
+        pad = feats["pads"][hole["stops_in_pad"] - 1]
+        if "csk_d" in hole:
+            slope = math.tan(math.radians(float(hole["csk_angle"]) / 2.0))
+            at_pad = float(hole["csk_d"]) / 2.0 - (ztop - zmin) * slope
+            kind = "countersink"
+        else:
+            at_pad = (float(hole["cbore_d"]) / 2.0
+                      if float(hole["cbore_depth"]) > ztop - zmin + eps else 0.0)
+            kind = "counterbore"
+        if at_pad > float(hole["d"]) / 2.0 + eps:
+            dx = abs(float(hole["x"]) - float(pad["cx"])) + at_pad
+            dy = abs(float(hole["y"]) - float(pad["cy"])) + at_pad
+            if dx > float(pad["w"]) / 2.0 + eps or dy > float(pad["l"]) / 2.0 + eps:
+                raise Unsupported(f"a {kind} on a blind hole from the bottom face is wider than the room in the pad it reaches")
 
 
 def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
@@ -1431,7 +1452,10 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
             if (feats.get("pads") and len(g) == 2
                     and g[0].kind == "cone" and g[1].kind == "cylinder"
                     and g[0].ra > g[0].rb
-                    and zmin + eps < g[1].zb < ztop - eps):
+                    and float(g[1].zb) > zmin + eps
+                    and (float(g[1].zb) < ztop - eps or float(g[1].zb) > ztop + eps)
+                    and _pad_top_under(feats, hole_xy=(st.x, st.y), radius=float(g[1].rb),
+                                       z=float(g[1].zb), ztop=ztop, eps=eps) is None):
                 k, c = g
                 if (abs(k.za - zmin) > eps or abs(k.zb - c.za) > eps
                         or abs(k.rb - c.ra) > eps or k.zb <= k.za or c.zb <= c.za + eps):
@@ -1442,6 +1466,7 @@ def extract(m: trimesh.Trimesh, regions, tol: float) -> dict:
                          csk_angle=2 * math.degrees(math.atan2(k.ra - k.rb, k.zb - k.za)))
                 h["_exit_z"] = float(c.zb)
                 h["_exit_r"] = float(c.ra)
+                h["_bottom_blind_recess"] = True
                 feats["holes"].append(h)
                 continue
             cyl = [s for s in g if s.kind == "cylinder"]
